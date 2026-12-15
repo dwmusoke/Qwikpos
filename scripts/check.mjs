@@ -242,5 +242,180 @@ try {
 }
 ok(vercelOk, "vercel.json: cleanUrls + CSP/cache in sync with _headers", vercelDetail);
 
+// 10/11. Client↔DB contract checks (phantom columns/args have broken
+//        this app repeatedly: sales_returns.efris_credit_note,
+//        businesses.primary_phone, insert_audit_log p_user_agent...).
+//        String contents are blanked length-preservingly so colons inside
+//        template literals don't masquerade as object keys.
+function blankStrings(code) {
+  // Length-preserving: string/template-literal raw text -> spaces, code kept.
+  // Handles nested templates via a mode stack (${...} returns to code mode).
+  const out = code.split("");
+  const stack = []; // brace depths at which ${ frames close
+  let mode = "code";
+  let depth = 0;
+  const blank = (i) => { if (code[i] !== "\n") out[i] = " "; };
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (mode === "code") {
+      // Comments must be blanked too — apostrophes in prose ("don't")
+      // would otherwise flip the scanner into string mode and eat braces.
+      if (ch === "/" && code[i + 1] === "/") { mode = "linecomment"; blank(i); }
+      else if (ch === "/" && code[i + 1] === "*") { mode = "blockcomment"; blank(i); }
+      else if (ch === "'") mode = "sq";
+      else if (ch === '"') mode = "dq";
+      else if (ch === "`") mode = "tpl";
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (stack.length && depth === stack[stack.length - 1]) { stack.pop(); mode = "tpl"; }
+      }
+    } else if (mode === "linecomment") {
+      if (ch === "\n") mode = "code";
+      else blank(i);
+    } else if (mode === "blockcomment") {
+      blank(i);
+      if (ch === "*" && code[i + 1] === "/") { blank(i + 1); i++; mode = "code"; }
+    } else if (mode === "sq" || mode === "dq") {
+      const q = mode === "sq" ? "'" : '"';
+      if (ch === "\\") { blank(i); if (i + 1 < code.length) blank(i + 1); i++; }
+      else if (ch === q) mode = "code";
+      else blank(i);
+    } else if (mode === "tpl") {
+      if (ch === "\\") { blank(i); if (i + 1 < code.length) blank(i + 1); i++; }
+      else if (ch === "`") mode = "code";
+      else if (ch === "$" && code[i + 1] === "{") { stack.push(depth); depth++; mode = "code"; i++; }
+      else blank(i);
+    }
+  }
+  return out.join("");
+}
+function balancedObject(code, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}") { depth--; if (depth === 0) return code.slice(openIdx, i + 1); }
+  }
+  return null;
+}
+function literalKeys(objText) {
+  const inner = objText.slice(1, -1);
+  const parts = [];
+  let depth = 0, cur = "";
+  for (const ch of inner) {
+    if (ch === "{" || ch === "[" || ch === "(") depth++;
+    else if (ch === "}" || ch === "]" || ch === ")") depth--;
+    if (ch === "," && depth === 0) { parts.push(cur); cur = ""; } else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur);
+  const keys = [];
+  for (const part of parts) {
+    const seg = part.trim();
+    if (!seg || seg.startsWith("...")) continue;
+    const m = seg.match(/^(\w+)\s*:/) || seg.match(/^(\w+)$/);
+    if (m) keys.push(m[1]);
+  }
+  return keys;
+}
+function splitTopLevel(s) {
+  const parts = [];
+  let depth = 0, cur = "";
+  for (const ch of s) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    if (ch === "," && depth === 0) { parts.push(cur); cur = ""; } else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
+}
+function matchingParen(code, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < code.length; i++) {
+    if (code[i] === "(") depth++;
+    else if (code[i] === ")") { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+
+// Latest RPC signatures from migrations
+const rpcSigs = new Map();
+const schemaCols = new Map();
+{
+  const colTypeRe = /^(uuid|text|numeric|bigint|int|integer|boolean|timestamptz|timestamp|date|jsonb|double|character|varchar|serial|smallint|real|money|time)\b/i;
+  const skipWords = /^(primary|foreign|unique|check|constraint|like|exclude)$/i;
+  for (const f of migrations) {
+    const sql = read(path.join("supabase", "migrations", f));
+    for (const m of sql.matchAll(/create or replace function\s+([\w]+)\s*\(/gi)) {
+      const open = sql.indexOf("(", m.index);
+      const close = matchingParen(sql, open);
+      if (close < 0) continue;
+      const names = splitTopLevel(sql.slice(open + 1, close))
+        .map((p) => p.trim().split(/\s+/).filter(Boolean))
+        .filter((toks) => toks.length >= 2)
+        .map((toks) => toks.find((t) => !/^(in|out|inout|variadic)$/i.test(t))?.toLowerCase())
+        .filter(Boolean);
+      rpcSigs.set(m[1].toLowerCase(), names);
+    }
+    for (const m of sql.matchAll(/create table (?:if not exists )?([\w]+)\s*\(/gi)) {
+      const open = sql.indexOf("(", m.index + m[0].length - 1);
+      const close = matchingParen(sql, open);
+      if (close < 0) continue;
+      const tbl = m[1].toLowerCase();
+      if (!schemaCols.has(tbl)) schemaCols.set(tbl, new Set());
+      for (const line of sql.slice(open + 1, close).split("\n")) {
+        const lm = line.trim().match(/^"?(\w+)"?\s+(\S+)/);
+        if (lm && colTypeRe.test(lm[2]) && !skipWords.test(lm[1])) schemaCols.get(tbl).add(lm[1].toLowerCase());
+      }
+    }
+    for (const m of sql.matchAll(/alter table\s+([\w]+)\s+add column (?:if not exists\s+)?"?(\w+)"?/gi)) {
+      const tbl = m[1].toLowerCase();
+      if (!schemaCols.has(tbl)) schemaCols.set(tbl, new Set());
+      schemaCols.get(tbl).add(m[2].toLowerCase());
+    }
+  }
+}
+
+// 10. RPC named-argument check
+const rpcProblems = [];
+for (const f of jsFiles) {
+  const code = read(f);
+  const blanked = blankStrings(code);
+  for (const m of code.matchAll(/\.rpc\(\s*["']([\w]+)["']\s*,\s*\{/g)) {
+    const name = m[1].toLowerCase();
+    const braceIdx = blanked.indexOf("{", m.index);
+    const obj = braceIdx >= 0 ? balancedObject(blanked, braceIdx) : null;
+    if (!obj) continue;
+    const line = code.slice(0, m.index).split("\n").length;
+    if (!rpcSigs.has(name)) {
+      rpcProblems.push(`${f}:${line} rpc '${m[1]}' not defined in migrations`);
+      continue;
+    }
+    const expected = rpcSigs.get(name);
+    for (const k of literalKeys(obj)) {
+      if (!expected.includes(k.toLowerCase())) rpcProblems.push(`${f}:${line} rpc ${m[1]} bad arg '${k}'`);
+    }
+  }
+}
+ok(rpcProblems.length === 0, "RPC named args match migration signatures", rpcProblems.join("; "));
+
+// 11. Insert/upsert/update literal keys vs schema columns
+const colProblems = [];
+for (const f of jsFiles) {
+  const code = read(f);
+  const blanked = blankStrings(code);
+  for (const m of code.matchAll(/\.from\(\s*["']([\w]+)["']\s*\)\s*\.(insert|upsert|update)\(\s*\{/g)) {
+    const tbl = m[1].toLowerCase();
+    if (!schemaCols.has(tbl)) continue;
+    const braceIdx = blanked.indexOf("{", m.index);
+    const obj = braceIdx >= 0 ? balancedObject(blanked, braceIdx) : null;
+    if (!obj) continue;
+    const line = code.slice(0, m.index).split("\n").length;
+    for (const k of literalKeys(obj)) {
+      if (!schemaCols.get(tbl).has(k.toLowerCase())) colProblems.push(`${f}:${line} ${tbl}.${m[2]} phantom column '${k}'`);
+    }
+  }
+}
+ok(colProblems.length === 0, "Insert/update columns exist in schema", colProblems.join("; "));
+
 console.log(failures.length === 0 ? "\nAll checks passed." : `\n${failures.length} check(s) FAILED.`);
 process.exit(failures.length === 0 ? 0 : 1);
