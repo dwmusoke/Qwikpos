@@ -9,6 +9,7 @@ import {
   fmtMoney,
   fmtDate,
   sanitizeCsvValue,
+  toast,
 } from "./uganda-pos-core.js";
 
 function defaultRange() {
@@ -21,6 +22,16 @@ function defaultRange() {
   };
 }
 
+const RANGE_PRESETS = [
+  ["today", "Today"],
+  ["yesterday", "Yesterday"],
+  ["last7", "Last 7 days"],
+  ["last30", "Last 30 days"],
+  ["thisMonth", "This month"],
+  ["lastMonth", "Last month"],
+  ["ytd", "Year to date"],
+];
+
 function rangeFormHtml(id, range) {
   return `
     <div class="field-row" style="align-items:end;">
@@ -28,6 +39,9 @@ function rangeFormHtml(id, range) {
       <div class="field"><label>To</label><input type="date" id="${id}-to" value="${range.to}" /></div>
       <button class="btn btn-primary" id="${id}-run">Run Report</button>
       <button class="btn btn-secondary" id="${id}-export">Export CSV</button>
+    </div>
+    <div class="field-row" style="margin-top:8px;gap:6px;">
+      ${RANGE_PRESETS.map(([k, label]) => `<button class="btn btn-secondary btn-sm" data-preset="${k}" data-preset-for="${id}">${label}</button>`).join("")}
     </div>`;
 }
 
@@ -44,6 +58,89 @@ function downloadCsv(rows, header, filename) {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+// ── Shared polish helpers ────────────────────────────────────────────
+function fmtDay(d) {
+  return d.toISOString().slice(0, 10);
+}
+
+function presetRange(key) {
+  const now = new Date();
+  const daysAgo = (n) => { const d = new Date(now); d.setDate(d.getDate() - n); return d; };
+  switch (key) {
+    case "today": return { from: fmtDay(now), to: fmtDay(now) };
+    case "yesterday": { const d = daysAgo(1); return { from: fmtDay(d), to: fmtDay(d) }; }
+    case "last7": return { from: fmtDay(daysAgo(6)), to: fmtDay(now) };
+    case "last30": return defaultRange();
+    case "thisMonth": return { from: fmtDay(new Date(now.getFullYear(), now.getMonth(), 1)), to: fmtDay(now) };
+    case "lastMonth": {
+      const s = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const e = new Date(now.getFullYear(), now.getMonth(), 0);
+      return { from: fmtDay(s), to: fmtDay(e) };
+    }
+    case "ytd": return { from: fmtDay(new Date(now.getFullYear(), 0, 1)), to: fmtDay(now) };
+    default: return defaultRange();
+  }
+}
+
+function wireRangePresets(prefix, onRun) {
+  document
+    .querySelectorAll(`[data-preset-for="${prefix}"]`)
+    .forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const r = presetRange(btn.dataset.preset);
+        $(`${prefix}-from`).value = r.from;
+        $(`${prefix}-to`).value = r.to;
+        onRun();
+      }),
+    );
+}
+
+function rangeValid(prefix) {
+  const from = $(`${prefix}-from`).value;
+  const to = $(`${prefix}-to`).value;
+  if (!from || !to || from > to) {
+    toast("Choose a valid date range — From must be on or before To.", "error");
+    return false;
+  }
+  return true;
+}
+
+// Previous window of equal length (for KPI deltas).
+function prevRange(fromStr, toStr) {
+  const from = new Date(fromStr + "T00:00:00");
+  const to = new Date(toStr + "T00:00:00");
+  const days = Math.round((to - from) / 864e5) + 1;
+  const pTo = new Date(from);
+  pTo.setDate(pTo.getDate() - 1);
+  const pFrom = new Date(pTo);
+  pFrom.setDate(pFrom.getDate() - (days - 1));
+  return { from: fmtDay(pFrom), to: fmtDay(pTo) };
+}
+
+function deltaHtml(current, previous, invertGood = false) {
+  if (!previous) return `<div class="delta">no prior-period data</div>`;
+  const pct = ((current - previous) / previous) * 100;
+  const good = invertGood ? pct < 0 : pct > 0;
+  const arrow = pct > 0 ? "▲" : pct < 0 ? "▼" : "■";
+  const color = pct === 0 ? "" : good ? "var(--success)" : "var(--danger)";
+  return `<div class="delta" style="${color ? `color:${color};` : ""}">${arrow} ${Math.abs(pct).toFixed(1)}% vs prev period</div>`;
+}
+
+function trendBarsHtml(dayTotals, formatVal) {
+  const entries = Object.entries(dayTotals).sort();
+  if (!entries.length) return '<div class="empty-state">No data in this range.</div>';
+  const max = Math.max(...entries.map(([, v]) => v), 1);
+  return `
+    <div style="display:flex;align-items:flex-end;gap:2px;height:120px;">
+      ${entries.map(([d, v]) => `<div title="${d}: ${escapeHtml(formatVal(v))}" style="flex:1;background:var(--brand);opacity:.85;border-radius:2px 2px 0 0;min-height:2px;height:${Math.max(2, (v / max) * 100)}%;"></div>`).join("")}
+    </div>
+    <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);margin-top:4px;"><span>${entries[0][0]}</span><span>${entries[entries.length - 1][0]}</span></div>`;
+}
+
+function sharePct(part, total) {
+  return total > 0 ? ((part / total) * 100).toFixed(1) + "%" : "—";
 }
 
 export async function renderReports(root) {
@@ -101,11 +198,13 @@ async function renderSalesTab(output, range) {
     }
     exportSales();
   });
+  wireRangePresets("sales", () => load());
   await load();
 
   async function load() {
     const from = $("sales-from").value;
     const to = $("sales-to").value;
+    if (!rangeValid("sales")) return;
     const out = $("sales-output");
     out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
 
@@ -140,10 +239,12 @@ async function renderSalesTab(output, range) {
     const paymentTotals = {};
     lastSales.forEach((s) =>
       (s.payments || []).forEach((p) => {
-        paymentTotals[p.method] =
-          (paymentTotals[p.method] || 0) + Number(p.amount_base || 0);
+        if (!paymentTotals[p.method]) paymentTotals[p.method] = { amt: 0, count: 0 };
+        paymentTotals[p.method].amt += Number(p.amount_base || 0);
+        paymentTotals[p.method].count += 1;
       }),
     );
+    const paymentsGrandTotal = Object.values(paymentTotals).reduce((a, t) => a + t.amt, 0);
 
     const productTally = {};
     lastSales.forEach((s) =>
@@ -181,12 +282,53 @@ async function renderSalesTab(output, range) {
     );
     const medal = ["🥇", "🥈", "🥉"];
 
+    // Previous-period total for the KPI delta (lightweight aggregate query).
+    const prev = prevRange(from, to);
+    const { data: prevSalesRaw } = await supabase
+      .from("sales")
+      .select("grand_total_base, status, sale_type")
+      .eq("business_id", STATE.business.id)
+      .gte("created_at", `${prev.from}T00:00:00`)
+      .lte("created_at", `${prev.to}T23:59:59`);
+    const prevTotal = (prevSalesRaw || [])
+      .filter((s) => s.status !== "voided" && s.sale_type !== "quotation")
+      .reduce((a, s) => a + Number(s.grand_total_base || 0), 0);
+
+    const itemsSold = lastSales.reduce(
+      (a, s) => a + (s.sale_items || []).reduce((x, it) => x + Number(it.quantity || 0), 0),
+      0,
+    );
+    const netSales = totalSales - totalVat;
+
+    const dayTotals = {};
+    lastSales.forEach((s) => {
+      const d = String(s.created_at || "").slice(0, 10);
+      if (d) dayTotals[d] = (dayTotals[d] || 0) + Number(s.grand_total_base || 0);
+    });
+
+    const branchNames = Object.fromEntries((STATE.branches || []).map((b) => [b.id, b.name]));
+    const branchTally = {};
+    lastSales.forEach((s) => {
+      const key = s.branch_id || "main";
+      if (!branchTally[key])
+        branchTally[key] = { name: branchNames[key] || "Main Branch", txns: 0, revenue: 0 };
+      branchTally[key].txns += 1;
+      branchTally[key].revenue += Number(s.grand_total_base || 0);
+    });
+    const branchRanking = Object.values(branchTally).sort((a, b) => b.revenue - a.revenue);
+
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="label">Total Sales</div><div class="value">${fmtMoney(totalSales)}</div><div class="delta">${lastSales.length} transactions</div></div>
+        <div class="kpi-card"><div class="label">Total Sales</div><div class="value">${fmtMoney(totalSales)}</div>${deltaHtml(totalSales, prevTotal)}<div class="delta">${lastSales.length} transactions</div></div>
+        <div class="kpi-card"><div class="label">Net Sales (excl. VAT)</div><div class="value">${fmtMoney(netSales)}</div></div>
         <div class="kpi-card"><div class="label">VAT Collected</div><div class="value">${fmtMoney(totalVat)}</div></div>
         <div class="kpi-card"><div class="label">Discounts Given</div><div class="value">${fmtMoney(totalDiscount)}</div></div>
         <div class="kpi-card"><div class="label">Avg. Sale Value</div><div class="value">${fmtMoney(lastSales.length ? totalSales / lastSales.length : 0)}</div></div>
+        <div class="kpi-card"><div class="label">Items Sold</div><div class="value">${itemsSold.toLocaleString()}</div></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Daily Sales</div>
+        ${trendBarsHtml(dayTotals, (v) => fmtMoney(v))}
       </div>
       <div class="grid-2">
         <div class="card">
@@ -196,7 +338,7 @@ async function renderSalesTab(output, range) {
               ? topProducts
                   .map(
                     ([name, d]) => `
-            <div class="summary-row"><span>${escapeHtml(name)} <span class="text-muted">(${d.qty})</span></span><span>${fmtMoney(d.revenue)}</span></div>`,
+            <div class="summary-row"><span>${escapeHtml(name)} <span class="text-muted">(${d.qty})</span></span><span>${fmtMoney(d.revenue)} <span class="text-muted">(${sharePct(d.revenue, totalSales)})</span></span></div>`,
                   )
                   .join("")
               : '<div class="empty-state">No sales in this range.</div>'
@@ -208,14 +350,20 @@ async function renderSalesTab(output, range) {
             Object.entries(paymentTotals).length
               ? Object.entries(paymentTotals)
                   .map(
-                    ([m, amt]) => `
-              <div class="summary-row"><span style="text-transform:capitalize;">${escapeHtml(m.replace("_", " "))}</span><span>${fmtMoney(amt)}</span></div>`,
+                    ([m, t]) => `
+              <div class="summary-row"><span style="text-transform:capitalize;">${escapeHtml(m.replace("_", " "))} <span class="text-muted">(${t.count}×)</span></span><span>${fmtMoney(t.amt)} <span class="text-muted">(${sharePct(t.amt, paymentsGrandTotal)})</span></span></div>`,
                   )
                   .join("")
               : '<div class="empty-state">No payments in this range.</div>'
           }
         </div>
       </div>
+      ${branchRanking.length > 1 ? `
+      <div class="card">
+        <div class="card-title">Sales by Branch</div>
+        ${branchRanking.map((b) => `
+          <div class="summary-row"><span>${escapeHtml(b.name)} <span class="text-muted">(${b.txns} txns)</span></span><span>${fmtMoney(b.revenue)} <span class="text-muted">(${sharePct(b.revenue, totalSales)})</span></span></div>`).join("")}
+      </div>` : ""}
       <div class="card">
         <div class="card-title">Cashier Performance</div>
         ${
@@ -236,10 +384,12 @@ async function renderSalesTab(output, range) {
       </div>
       <div class="card">
         <div class="card-title">Transactions (${lastSales.length})</div>
+        ${lastSales.length > 100 ? `<div class="help-text">Showing latest 100 — Export CSV for the full list.</div>` : ""}
         <div class="table-wrap" style="max-height:360px; overflow-y:auto;"><table>
           <thead><tr><th>Invoice</th><th>Date</th><th>Currency</th><th>VAT</th><th>Total</th><th>Status</th></tr></thead>
           <tbody>
             ${lastSales
+              .slice(0, 100)
               .map(
                 (s) => `
               <tr><td>${escapeHtml(s.sale_number)}</td><td>${fmtDate(s.created_at)}</td><td>${escapeHtml(s.currency_code)}</td>
@@ -294,49 +444,47 @@ async function renderPurchasesTab(output, range) {
     }
     exportPurchases();
   });
+  wireRangePresets("purchases", () => load());
   await load();
 
   async function load() {
     const from = $("purchases-from").value;
     const to = $("purchases-to").value;
+    if (!rangeValid("purchases")) return;
     const out = $("purchases-output");
     out.innerHTML = `<div class="empty-state">Loading…</div>`;
 
-    const { data: poItems } = await supabase
-      .from("purchase_order_items")
-      .select(
-        "*, purchase_order:purchase_orders!po_id(*, supplier:suppliers(name))",
-      )
-      .eq("purchase_orders.business_id", STATE.business.id)
-      .gte("purchase_orders.created_at", `${from}T00:00:00`)
-      .lte("purchase_orders.created_at", `${to}T23:59:59`);
+    // Direct PO fetch (items embedded). The previous query filtered on
+    // the embedded purchase_orders relation without !inner, which
+    // PostgREST does not apply as a filter.
+    const fetchPOs = async (f, t) => {
+      const { data } = await supabase
+        .from("purchase_orders")
+        .select("*, supplier:suppliers(name), items:purchase_order_items(*)")
+        .eq("business_id", STATE.business.id)
+        .gte("created_at", `${f}T00:00:00`)
+        .lte("created_at", `${t}T23:59:59`)
+        .order("created_at", { ascending: false });
+      return (data || []).map((po) => ({
+        ...po,
+        totalCost: (po.items || []).reduce(
+          (a, it) => a + Number(it.quantity || 0) * Number(it.unit_cost || 0),
+          0,
+        ),
+        totalQty: (po.items || []).reduce((a, it) => a + Number(it.quantity || 0), 0),
+      }));
+    };
 
-    const { data: suppliers } = await supabase
-      .from("suppliers")
-      .select("id, name")
-      .eq("business_id", STATE.business.id);
-
-    // Build PO list from items
-    const poMap = {};
-    (poItems || []).forEach((item) => {
-      const po = item.purchase_order;
-      if (!po) return;
-      if (!poMap[po.id])
-        poMap[po.id] = { ...po, items: [], totalCost: 0, totalQty: 0 };
-      poMap[po.id].items.push(item);
-      poMap[po.id].totalCost +=
-        Number(item.quantity || 0) * Number(item.unit_cost || 0);
-      poMap[po.id].totalQty += Number(item.quantity || 0);
-    });
-    lastPOs = Object.values(poMap).sort(
-      (a, b) => new Date(b.created_at) - new Date(a.created_at),
-    );
+    lastPOs = await fetchPOs(from, to);
+    const prev = prevRange(from, to);
+    const prevPOs = await fetchPOs(prev.from, prev.to);
+    const prevTotalPurchases = prevPOs.reduce((a, po) => a + po.totalCost, 0);
 
     const totalPurchases = lastPOs.reduce((a, po) => a + po.totalCost, 0);
     const totalItems = lastPOs.reduce((a, po) => a + po.totalQty, 0);
     const receivedPOs = lastPOs.filter((po) => po.status === "received");
     const pendingPOs = lastPOs.filter(
-      (po) => po.status === "pending" || po.status === "ordered",
+      (po) => po.status === "draft" || po.status === "ordered",
     );
 
     const supplierTally = {};
@@ -351,13 +499,23 @@ async function renderPurchasesTab(output, range) {
       (a, b) => b.total - a.total,
     );
 
+    const statusTally = {};
+    lastPOs.forEach((po) => {
+      const st = po.status || "draft";
+      if (!statusTally[st]) statusTally[st] = { count: 0, total: 0 };
+      statusTally[st].count += 1;
+      statusTally[st].total += po.totalCost;
+    });
+
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="label">Total Purchases</div><div class="value">${fmtMoney(totalPurchases)}</div><div class="delta">${lastPOs.length} purchase orders</div></div>
+        <div class="kpi-card"><div class="label">Total Purchases</div><div class="value">${fmtMoney(totalPurchases)}</div>${deltaHtml(totalPurchases, prevTotalPurchases)}<div class="delta">${lastPOs.length} purchase orders</div></div>
+        <div class="kpi-card"><div class="label">Avg. PO Value</div><div class="value">${fmtMoney(lastPOs.length ? totalPurchases / lastPOs.length : 0)}</div></div>
         <div class="kpi-card"><div class="label">Items Ordered</div><div class="value">${totalItems.toLocaleString()}</div></div>
-        <div class="kpi-card"><div class="label">Received</div><div class="value">${receivedPOs.length}</div><div class="delta badge badge-green">completed</div></div>
+        <div class="kpi-card"><div class="label">Received</div><div class="value">${receivedPOs.length}</div><div class="delta badge badge-green">completed · ${sharePct(receivedPOs.length, lastPOs.length)}</div></div>
         <div class="kpi-card"><div class="label">Pending</div><div class="value">${pendingPOs.length}</div><div class="delta badge badge-yellow">awaiting delivery</div></div>
       </div>
+      <div class="grid-2">
       <div class="card">
         <div class="card-title">Purchases by Supplier</div>
         ${
@@ -365,11 +523,17 @@ async function renderPurchasesTab(output, range) {
             ? supplierRanking
                 .map(
                   (s) => `
-          <div class="summary-row"><span>${escapeHtml(s.name)} <span class="text-muted">(${s.orders} orders)</span></span><span>${fmtMoney(s.total)}</span></div>`,
+          <div class="summary-row"><span>${escapeHtml(s.name)} <span class="text-muted">(${s.orders} orders)</span></span><span>${fmtMoney(s.total)} <span class="text-muted">(${sharePct(s.total, totalPurchases)})</span></span></div>`,
                 )
                 .join("")
             : '<div class="empty-state">No purchase orders in this range.</div>'
         }
+      </div>
+      <div class="card">
+        <div class="card-title">Orders by Status</div>
+        ${Object.entries(statusTally).sort((a, b) => b[1].total - a[1].total).map(([st, t]) => `
+          <div class="summary-row"><span style="text-transform:capitalize;">${escapeHtml(st)} <span class="text-muted">(${t.count})</span></span><span>${fmtMoney(t.total)} <span class="text-muted">(${sharePct(t.total, totalPurchases)})</span></span></div>`).join("") || '<div class="empty-state">No purchase orders in this range.</div>'}
+      </div>
       </div>
       <div class="card">
         <div class="card-title">Purchase Orders (${lastPOs.length})</div>
@@ -415,22 +579,25 @@ async function renderTaxTab(output, range) {
     <div class="card">${rangeFormHtml("tax", range)}</div>
     <div id="tax-output"><div class="empty-state">Loading…</div></div>`;
 
+  let lastTaxRows = [];
+
   $("tax-run").addEventListener("click", () => load());
   $("tax-export").addEventListener("click", () => {
     load().then(() => {
-      const rows = window._taxExportRows || [];
       downloadCsv(
-        rows,
-        ["Category", "Net Amount", "VAT Amount", "Gross Amount"],
+        lastTaxRows,
+        ["Category", "Rate", "Items", "Net Amount", "VAT Amount", "Gross Amount"],
         `tax-report-${$("tax-from").value}-to-${$("tax-to").value}.csv`,
       );
     });
   });
+  wireRangePresets("tax", () => load());
   await load();
 
   async function load() {
     const from = $("tax-from").value;
     const to = $("tax-to").value;
+    if (!rangeValid("tax")) return;
     const out = $("tax-output");
     out.innerHTML = `<div class="empty-state">Loading…</div>`;
 
@@ -462,15 +629,23 @@ async function renderTaxTab(output, range) {
     validSales.forEach((s) =>
       (s.sale_items || []).forEach((it) => {
         const code = it.tax_category_code || "VAT";
-        if (!taxGroups[code]) taxGroups[code] = { net: 0, vat: 0, gross: 0 };
+        if (!taxGroups[code]) taxGroups[code] = { net: 0, vat: 0, gross: 0, items: 0 };
         const rate =
           STATE.taxCategories.find((t) => t.code === code)?.rate || 0;
-        const lineGross =
-          Number(it.line_total || 0) * Number(s.exchange_rate || 1);
-        const lineVat = rate > 0 ? (lineGross * rate) / (100 + rate) : 0;
+        const fx = Number(s.exchange_rate || 1);
+        const lineGross = Number(it.line_total || 0) * fx;
+        // Prefer the VAT snapshot stored at checkout (exact); recompute
+        // from the category rate only for legacy rows without one.
+        const lineVat =
+          it.vat_amount != null
+            ? Number(it.vat_amount) * fx
+            : rate > 0
+              ? (lineGross * rate) / (100 + rate)
+              : 0;
         taxGroups[code].gross += lineGross;
         taxGroups[code].vat += lineVat;
         taxGroups[code].net += lineGross - lineVat;
+        taxGroups[code].items += 1;
       }),
     );
 
@@ -487,80 +662,64 @@ async function renderTaxTab(output, range) {
       0,
     );
 
-    // Input VAT from expenses (if applicable — expenses with VAT)
+    // Memo only: expenses have no VAT split in this schema, so they are
+    // NOT netted against output VAT (see Summary note). Base-currency sum.
     const totalExpenses = (expenses || []).reduce(
-      (a, e) => a + Number(e.amount || 0) * Number(e.exchange_rate || 1),
+      (a, e) => a + Number(e.amount_base ?? e.amount ?? 0),
       0,
     );
 
-    const exportRows = Object.entries(taxGroups).map(([code, g]) => [
+    lastTaxRows = Object.entries(taxGroups).map(([code, g]) => [
       code,
+      `${STATE.taxCategories.find((t) => t.code === code)?.rate || 0}%`,
+      g.items || 0,
       g.net.toFixed(2),
       g.vat.toFixed(2),
       g.gross.toFixed(2),
     ]);
-    window._taxExportRows = exportRows;
 
     out.innerHTML = `
       <div class="kpi-grid">
         <div class="kpi-card"><div class="label">Output VAT (Sales)</div><div class="value">${fmtMoney(totalVatSales)}</div><div class="delta">collected from customers</div></div>
         <div class="kpi-card"><div class="label">Net Sales (excl. VAT)</div><div class="value">${fmtMoney(totalNetSales)}</div></div>
         <div class="kpi-card"><div class="label">Gross Sales (incl. VAT)</div><div class="value">${fmtMoney(totalGrossSales)}</div></div>
-        <div class="kpi-card"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div><div class="delta">input side</div></div>
+        <div class="kpi-card"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div><div class="delta">memo — not netted</div></div>
       </div>
       <div class="card">
         <div class="card-title">VAT by Tax Category</div>
         <div class="table-wrap"><table>
-          <thead><tr><th>Category</th><th>Rate</th><th>Net Amount</th><th>VAT Amount</th><th>Gross Amount</th></tr></thead>
+          <thead><tr><th>Category</th><th>Rate</th><th>Items</th><th>Net Amount</th><th>VAT Amount</th><th>Gross Amount</th></tr></thead>
           <tbody>
-            ${Object.entries(taxGroups)
+            ${Object.entries(taxGroups).length ? Object.entries(taxGroups)
               .map(([code, g]) => {
                 const rate =
                   STATE.taxCategories.find((t) => t.code === code)?.rate || 0;
                 return `<tr>
                 <td><b>${escapeHtml(code)}</b></td>
                 <td>${rate}%</td>
+                <td>${g.items || 0}</td>
                 <td>${fmtMoney(g.net)}</td>
                 <td>${fmtMoney(g.vat)}</td>
                 <td>${fmtMoney(g.gross)}</td>
               </tr>`;
               })
-              .join("")}
+              .join("") : '<tr><td colspan="6"><div class="empty-state">No sales in this range.</div></td></tr>'}
           </tbody>
         </table></div>
       </div>
       <div class="card">
         <div class="card-title">Summary</div>
         <div class="summary-row"><span>Total Output VAT (collected)</span><span><b>${fmtMoney(totalVatSales)}</b></span></div>
-        <div class="summary-row"><span>Total Expenses (input side)</span><span>${fmtMoney(totalExpenses)}</span></div>
+        <div class="summary-row"><span>Less: Input VAT claimed</span><span class="text-muted">not tracked in POS</span></div>
+        <div class="summary-row"><span>Memo: Expenses in period (base ccy)</span><span>${fmtMoney(totalExpenses)}</span></div>
         <div class="summary-row" style="font-weight:700; border-top: 2px solid var(--border); padding-top:12px; margin-top:8px;">
-          <span>Net VAT Position</span><span>${fmtMoney(totalVatSales)}</span></div>
-        <p class="help-text" style="margin-top:12px;">⚠️ This is an estimate. Consult your tax advisor for the official URA VAT return. Input VAT on business expenses should be claimed separately.</p>
+          <span>Net VAT Payable (before input credits)</span><span>${fmtMoney(totalVatSales)}</span></div>
+        <p class="help-text" style="margin-top:12px;">⚠️ Estimate only — consult your tax advisor for the official URA VAT return. Purchase items and expenses don't record a VAT split here, so input credits must be computed from supplier invoices outside the POS and deducted before filing.</p>
       </div>`;
   }
 }
 
 // ── EXPENSE REPORT ──────────────────────────────────────────────────
-const EXPENSES_SETUP_SQL = `-- Run this in Supabase SQL Editor to create the expenses table:
-create table if not exists expenses (
-  id uuid primary key default gen_random_uuid(),
-  business_id uuid references businesses(id) on delete cascade,
-  branch_id uuid references branches(id),
-  category text not null,
-  description text,
-  amount numeric(18,2) not null,
-  currency_code text not null default 'UGX',
-  amount_base numeric(18,2) not null,
-  payment_method text default 'cash' check (payment_method in ('cash','mobile_money','bank','card','credit')),
-  expense_date date not null default current_date,
-  created_by uuid references app_users(id),
-  created_at timestamptz default now()
-);
-alter table expenses enable row level security;
-create policy business_isolation_expenses on expenses
-  for all using (business_id = auth_business_id())
-  with check (business_id = auth_business_id());`;
-
 async function renderExpensesTab(output, range) {
   output.innerHTML = `
     <div class="card">${rangeFormHtml("expenses", range)}</div>
@@ -573,11 +732,13 @@ async function renderExpensesTab(output, range) {
     if (!lastExpenses.length) { load().then(exportExpenses); return; }
     exportExpenses();
   });
+  wireRangePresets("expenses", () => load());
   await load();
 
   async function load() {
     const from = $("expenses-from").value;
     const to = $("expenses-to").value;
+    if (!rangeValid("expenses")) return;
     const out = $("expenses-output");
     out.innerHTML = `<div class="empty-state">Loading…</div>`;
 
@@ -589,14 +750,8 @@ async function renderExpensesTab(output, range) {
       .lte("expense_date", to)
       .order("expense_date", { ascending: false });
 
-    if (error && (error.code === "42P01" || error.message?.includes("does not exist") || error.message?.includes("schema cache"))) {
-      out.innerHTML = `
-        <div class="card" style="border-left:4px solid var(--warning,#f59e0b);">
-          <div class="card-title" style="color:var(--warning,#b45309);">⚠️ Expenses table not found</div>
-          <p style="margin:0 0 8px;color:var(--text-muted);">The <code>expenses</code> table hasn't been created in your database yet. Run the SQL below in your Supabase SQL Editor to set it up.</p>
-          <pre style="background:var(--bg-alt,#f8f9fa);padding:12px;border-radius:6px;font-size:12px;overflow-x:auto;white-space:pre-wrap;">${escapeHtml(EXPENSES_SETUP_SQL)}</pre>
-          <button class="btn btn-secondary" style="margin-top:12px;" onclick="navigator.clipboard.writeText(${JSON.stringify(EXPENSES_SETUP_SQL).replace(/"/g, '&quot;')}).then(()=>this.textContent='Copied!')">📋 Copy SQL</button>
-        </div>`;
+    if (error) {
+      out.innerHTML = `<div class="empty-state">Could not load expenses (${escapeHtml(error.message || "database error")}). If the expenses table is missing, apply the migrations in <code>supabase/migrations/</code> (expenses is created by v2).</div>`;
       return;
     }
 
@@ -609,6 +764,24 @@ async function renderExpensesTab(output, range) {
 
     const totalExpenses = lastExpenses.reduce((a, e) => a + Number(e.amount_base || e.amount || 0), 0);
     const avgExpense = totalExpenses / lastExpenses.length;
+
+    const prevExp = prevRange(from, to);
+    const { data: prevExpenses } = await supabase
+      .from("expenses")
+      .select("amount_base, amount")
+      .eq("business_id", STATE.business.id)
+      .gte("expense_date", prevExp.from)
+      .lte("expense_date", prevExp.to);
+    const prevTotalExpenses = (prevExpenses || []).reduce(
+      (a, e) => a + Number(e.amount_base ?? e.amount ?? 0),
+      0,
+    );
+
+    const expDayTotals = {};
+    lastExpenses.forEach((e) => {
+      const d = String(e.expense_date || e.created_at || "").slice(0, 10);
+      if (d) expDayTotals[d] = (expDayTotals[d] || 0) + Number(e.amount_base || e.amount || 0);
+    });
 
     const categoryTotals = {};
     lastExpenses.forEach((e) => {
@@ -630,9 +803,14 @@ async function renderExpensesTab(output, range) {
 
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div><div class="delta">${lastExpenses.length} entries</div></div>
+        <div class="kpi-card"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div>${deltaHtml(totalExpenses, prevTotalExpenses, true)}<div class="delta">${lastExpenses.length} entries</div></div>
         <div class="kpi-card"><div class="label">Avg. Expense</div><div class="value">${fmtMoney(avgExpense)}</div></div>
         <div class="kpi-card"><div class="label">Top Category</div><div class="value">${topCat ? fmtMoney(topCat[1]) : "—"}</div><div class="delta">${topCat ? topCat[0] : "—"}</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Daily Expenses</div>
+        ${trendBarsHtml(expDayTotals, (v) => fmtMoney(v))}
       </div>
 
       <div class="grid-2">
