@@ -223,14 +223,24 @@ let vercelOk = false;
 let vercelDetail = "";
 try {
   const vercel = JSON.parse(read("vercel.json"));
+  const flat = vercel.headers?.flatMap((h) => h.headers || []) || [];
   const cspHere = headers.match(/Content-Security-Policy:\s*(.+)/)?.[1]?.trim();
-  const vercelCsp = vercel.headers?.flatMap((h) => h.headers || []).find((h) => h.key === "Content-Security-Policy")?.value;
-  vercelOk = vercel.cleanUrls === true && !!cspHere && vercelCsp === cspHere;
-  if (!vercelOk) vercelDetail = `cleanUrls=${vercel.cleanUrls}, cspMatch=${vercelCsp === cspHere}`;
+  const vercelCsp = flat.find((h) => h.key === "Content-Security-Policy")?.value;
+  // Cache policy parity too: max-age=0+must-revalidate (ETag revalidation,
+  // cheap on prepaid data) — never `no-store` (forces full re-downloads).
+  const ccHere = headers.match(/Cache-Control:\s*(.+)/)?.[1]?.trim();
+  const vercelCc = flat.find((h) => h.key === "Cache-Control")?.value;
+  vercelOk =
+    vercel.cleanUrls === true &&
+    !!cspHere &&
+    vercelCsp === cspHere &&
+    vercelCc === ccHere &&
+    !/no-store/.test(vercelCc || "");
+  if (!vercelOk) vercelDetail = `cleanUrls=${vercel.cleanUrls}, cspMatch=${vercelCsp === cspHere}, cacheMatch=${vercelCc === ccHere} (${vercelCc})`;
 } catch (e) {
   vercelDetail = String(e.message).split("\n")[0];
 }
-ok(vercelOk, "vercel.json: cleanUrls + CSP in sync with _headers", vercelDetail);
+ok(vercelOk, "vercel.json: cleanUrls + CSP/cache in sync with _headers", vercelDetail);
 
 console.log(failures.length === 0 ? "\nAll checks passed." : `\n${failures.length} check(s) FAILED.`);
 process.exit(failures.length === 0 ? 0 : 1);
