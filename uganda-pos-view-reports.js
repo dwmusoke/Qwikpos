@@ -191,13 +191,7 @@ async function renderSalesTab(output, range) {
   let lastSales = [];
 
   $("sales-run").addEventListener("click", () => load());
-  $("sales-export").addEventListener("click", () => {
-    if (!lastSales.length) {
-      load().then(exportSales);
-      return;
-    }
-    exportSales();
-  });
+  $("sales-export").addEventListener("click", () => { exportSales(); });
   wireRangePresets("sales", () => load());
   await load();
 
@@ -208,122 +202,90 @@ async function renderSalesTab(output, range) {
     const out = $("sales-output");
     out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
 
-    const { data: sales } = await supabase
-      .from("sales")
-      .select(
-        "*, sale_items(*), payments(*), cashier:app_users!cashier_id(full_name)",
-      )
-      .eq("business_id", STATE.business.id)
-      .gte("created_at", `${from}T00:00:00`)
-      .lte("created_at", `${to}T23:59:59`)
-      .order("created_at", { ascending: false });
+    // Server-side aggregates (v23): summaries/series/breakdowns come from
+    // Postgres; only the latest-100 transaction rows are fetched for the
+    // table. Export refetches the full light-column list on demand.
+    const bizId = STATE.business.id;
+    const fromTs = `${from}T00:00:00`;
+    const toTs = `${to}T23:59:59`;
+    const prev = prevRange(from, to);
+    const [
+      { data: summary },
+      { data: series },
+      { data: byMethod },
+      { data: byCashier },
+      { data: byProduct },
+      { data: byBranch },
+      { data: prevSummary },
+      { data: txnRows },
+    ] = await Promise.all([
+      supabase.rpc("sales_summary", { p_business_id: bizId, p_from: fromTs, p_to: toTs }),
+      supabase.rpc("sales_daily_series", { p_business_id: bizId, p_from: fromTs, p_to: toTs }),
+      supabase.rpc("sales_by_payment_method", { p_business_id: bizId, p_from: fromTs, p_to: toTs }),
+      supabase.rpc("sales_by_cashier", { p_business_id: bizId, p_from: fromTs, p_to: toTs }),
+      supabase.rpc("sales_by_product", { p_business_id: bizId, p_from: fromTs, p_to: toTs, p_limit: 8, p_sort: "revenue" }),
+      supabase.rpc("sales_by_branch", { p_business_id: bizId, p_from: fromTs, p_to: toTs }),
+      supabase.rpc("sales_summary", { p_business_id: bizId, p_from: `${prev.from}T00:00:00`, p_to: `${prev.to}T23:59:59` }),
+      supabase
+        .from("sales")
+        .select("sale_number, created_at, currency_code, vat_total, exchange_rate, grand_total_base, payment_status")
+        .eq("business_id", bizId)
+        .neq("status", "voided")
+        .neq("sale_type", "quotation")
+        .gte("created_at", fromTs)
+        .lte("created_at", toTs)
+        .order("created_at", { ascending: false })
+        .limit(100),
+    ]);
 
-    lastSales = (sales || []).filter(
-      (s) => s.status !== "voided" && s.sale_type !== "quotation",
-    );
+    const S = summary || {};
+    const totalSales = Number(S.total_sales || 0);
+    const totalVat = Number(S.total_vat || 0);
+    const totalDiscount = Number(S.total_discount || 0);
+    const txnCount = Number(S.txn_count || 0);
+    const itemsSold = Number(S.items_sold || 0);
+    const netSales = totalSales - totalVat;
+    const prevTotal = Number(prevSummary?.total_sales || 0);
 
-    const totalSales = lastSales.reduce(
-      (a, s) => a + Number(s.grand_total_base),
-      0,
-    );
-    const totalVat = lastSales.reduce(
-      (a, s) => a + Number(s.vat_total || 0) * Number(s.exchange_rate || 1),
-      0,
-    );
-    const totalDiscount = lastSales.reduce(
-      (a, s) =>
-        a + Number(s.discount_total || 0) * Number(s.exchange_rate || 1),
-      0,
-    );
+    lastSales = txnRows || [];
 
     const paymentTotals = {};
-    lastSales.forEach((s) =>
-      (s.payments || []).forEach((p) => {
-        if (!paymentTotals[p.method]) paymentTotals[p.method] = { amt: 0, count: 0 };
-        paymentTotals[p.method].amt += Number(p.amount_base || 0);
-        paymentTotals[p.method].count += 1;
-      }),
-    );
+    (byMethod || []).forEach((r) => {
+      paymentTotals[r.method] = { amt: Number(r.amount || 0), count: Number(r.payment_count || 0) };
+    });
     const paymentsGrandTotal = Object.values(paymentTotals).reduce((a, t) => a + t.amt, 0);
 
-    const productTally = {};
-    lastSales.forEach((s) =>
-      (s.sale_items || []).forEach((it) => {
-        if (!productTally[it.product_name])
-          productTally[it.product_name] = { qty: 0, revenue: 0 };
-        productTally[it.product_name].qty += Number(it.quantity);
-        productTally[it.product_name].revenue +=
-          Number(it.line_total) * Number(s.exchange_rate || 1);
-      }),
-    );
-    const topProducts = Object.entries(productTally)
-      .sort((a, b) => b[1].revenue - a[1].revenue)
-      .slice(0, 8);
+    const topProducts = (byProduct || []).map((r) => [
+      r.product_name,
+      { qty: Number(r.qty || 0), revenue: Number(r.revenue || 0) },
+    ]);
 
-    const cashierTally = {};
-    lastSales.forEach((s) => {
-      const key = s.cashier_id || "unknown";
-      if (!cashierTally[key])
-        cashierTally[key] = {
-          name: s.cashier?.full_name || "Unknown",
-          txns: 0,
-          revenue: 0,
-          items: 0,
-        };
-      cashierTally[key].txns += 1;
-      cashierTally[key].revenue += Number(s.grand_total_base || 0);
-      cashierTally[key].items += (s.sale_items || []).reduce(
-        (a, it) => a + Number(it.quantity || 0),
-        0,
-      );
-    });
-    const cashierRanking = Object.values(cashierTally).sort(
-      (a, b) => b.revenue - a.revenue,
-    );
+    const cashierRanking = (byCashier || []).map((r) => ({
+      name: r.cashier_name || "Unknown",
+      txns: Number(r.txns || 0),
+      revenue: Number(r.revenue || 0),
+      items: Number(r.items || 0),
+    }));
     const medal = ["🥇", "🥈", "🥉"];
 
-    // Previous-period total for the KPI delta (lightweight aggregate query).
-    const prev = prevRange(from, to);
-    const { data: prevSalesRaw } = await supabase
-      .from("sales")
-      .select("grand_total_base, status, sale_type")
-      .eq("business_id", STATE.business.id)
-      .gte("created_at", `${prev.from}T00:00:00`)
-      .lte("created_at", `${prev.to}T23:59:59`);
-    const prevTotal = (prevSalesRaw || [])
-      .filter((s) => s.status !== "voided" && s.sale_type !== "quotation")
-      .reduce((a, s) => a + Number(s.grand_total_base || 0), 0);
-
-    const itemsSold = lastSales.reduce(
-      (a, s) => a + (s.sale_items || []).reduce((x, it) => x + Number(it.quantity || 0), 0),
-      0,
-    );
-    const netSales = totalSales - totalVat;
-
     const dayTotals = {};
-    lastSales.forEach((s) => {
-      const d = String(s.created_at || "").slice(0, 10);
-      if (d) dayTotals[d] = (dayTotals[d] || 0) + Number(s.grand_total_base || 0);
+    (series || []).forEach((r) => {
+      dayTotals[String(r.day).slice(0, 10)] = Number(r.revenue || 0);
     });
 
-    const branchNames = Object.fromEntries((STATE.branches || []).map((b) => [b.id, b.name]));
-    const branchTally = {};
-    lastSales.forEach((s) => {
-      const key = s.branch_id || "main";
-      if (!branchTally[key])
-        branchTally[key] = { name: branchNames[key] || "Main Branch", txns: 0, revenue: 0 };
-      branchTally[key].txns += 1;
-      branchTally[key].revenue += Number(s.grand_total_base || 0);
-    });
-    const branchRanking = Object.values(branchTally).sort((a, b) => b.revenue - a.revenue);
+    const branchRanking = (byBranch || []).map((r) => ({
+      name: r.branch_name || "Main Branch",
+      txns: Number(r.txns || 0),
+      revenue: Number(r.revenue || 0),
+    }));
 
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-content"><div class="label">Total Sales</div><div class="value">${fmtMoney(totalSales)}</div>${deltaHtml(totalSales, prevTotal)}<div class="delta">${lastSales.length} transactions</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Total Sales</div><div class="value">${fmtMoney(totalSales)}</div>${deltaHtml(totalSales, prevTotal)}<div class="delta">${txnCount} transactions</div></div></div>
         <div class="kpi-card"><div class="kpi-content"><div class="label">Net Sales (excl. VAT)</div><div class="value">${fmtMoney(netSales)}</div></div></div>
         <div class="kpi-card"><div class="kpi-content"><div class="label">VAT Collected</div><div class="value">${fmtMoney(totalVat)}</div></div></div>
         <div class="kpi-card"><div class="kpi-content"><div class="label">Discounts Given</div><div class="value">${fmtMoney(totalDiscount)}</div></div></div>
-        <div class="kpi-card"><div class="kpi-content"><div class="label">Avg. Sale Value</div><div class="value">${fmtMoney(lastSales.length ? totalSales / lastSales.length : 0)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Avg. Sale Value</div><div class="value">${fmtMoney(txnCount ? totalSales / txnCount : 0)}</div></div></div>
         <div class="kpi-card"><div class="kpi-content"><div class="label">Items Sold</div><div class="value">${itemsSold.toLocaleString()}</div></div></div>
       </div>
       <div class="card">
@@ -383,8 +345,8 @@ async function renderSalesTab(output, range) {
         }
       </div>
       <div class="card">
-        <div class="card-title">Transactions (${lastSales.length})</div>
-        ${lastSales.length > 100 ? `<div class="help-text">Showing latest 100 — Export CSV for the full list.</div>` : ""}
+        <div class="card-title">Transactions (${txnCount})</div>
+        ${txnCount > 100 ? `<div class="help-text">Showing latest 100 of ${txnCount} — Export CSV for the full list.</div>` : ""}
         <div class="table-wrap" style="max-height:360px; overflow-y:auto;"><table>
           <thead><tr><th>Invoice</th><th>Date</th><th>Currency</th><th>VAT</th><th>Total</th><th>Status</th></tr></thead>
           <tbody>
@@ -401,9 +363,21 @@ async function renderSalesTab(output, range) {
       </div>`;
   }
 
-  function exportSales() {
+  async function exportSales() {
+    if (!rangeValid("sales")) return;
+    const from = $("sales-from").value;
+    const to = $("sales-to").value;
+    const { data: all } = await supabase
+      .from("sales")
+      .select("sale_number, created_at, currency_code, subtotal, discount_total, vat_total, grand_total_base, payment_status")
+      .eq("business_id", STATE.business.id)
+      .neq("status", "voided")
+      .neq("sale_type", "quotation")
+      .gte("created_at", `${from}T00:00:00`)
+      .lte("created_at", `${to}T23:59:59`)
+      .order("created_at", { ascending: false });
     downloadCsv(
-      lastSales.map((s) => [
+      (all || []).map((s) => [
         s.sale_number,
         s.created_at,
         s.currency_code,
@@ -423,10 +397,11 @@ async function renderSalesTab(output, range) {
         "Total (base)",
         "Status",
       ],
-      `sales-report-${$("sales-from").value}-to-${$("sales-to").value}.csv`,
+      `sales-report-${from}-to-${to}.csv`,
     );
   }
 }
+
 
 // ── PURCHASE ANALYSIS ────────────────────────────────────────────────
 async function renderPurchasesTab(output, range) {
@@ -601,13 +576,12 @@ async function renderTaxTab(output, range) {
     const out = $("tax-output");
     out.innerHTML = `<div class="empty-state">Loading…</div>`;
 
-    const [{ data: sales, error: salesErr }, { data: expenses, error: expErr }] = await Promise.all([
-      supabase
-        .from("sales")
-        .select("*, sale_items(*)")
-        .eq("business_id", STATE.business.id)
-        .gte("created_at", `${from}T00:00:00`)
-        .lte("created_at", `${to}T23:59:59`),
+    const [{ data: taxRows, error: salesErr }, { data: expenses, error: expErr }] = await Promise.all([
+      supabase.rpc("tax_by_category", {
+        p_business_id: STATE.business.id,
+        p_from: `${from}T00:00:00`,
+        p_to: `${to}T23:59:59`,
+      }),
       supabase
         .from("expenses")
         .select("amount, amount_base, currency_code, category")
@@ -615,39 +589,24 @@ async function renderTaxTab(output, range) {
         .gte("expense_date", from)
         .lte("expense_date", to),
     ]);
+    if (salesErr) console.warn("tax_by_category RPC failed (run v23 migration?):", salesErr.message || salesErr);
 
     if (expErr && (expErr.code === "42P01" || expErr.message?.includes("does not exist") || expErr.message?.includes("schema cache"))) {
       console.warn("Expenses table not found — tax report will exclude input VAT.");
     }
 
-    const validSales = (sales || []).filter(
-      (s) => s.status !== "voided" && s.sale_type !== "quotation",
-    );
-
-    // Group by tax category
+    // Server-side grouping by tax category (v23) from stored per-line
+    // VAT snapshots (rate-derived fallback for legacy rows in SQL).
     const taxGroups = {};
-    validSales.forEach((s) =>
-      (s.sale_items || []).forEach((it) => {
-        const code = it.tax_category_code || "VAT";
-        if (!taxGroups[code]) taxGroups[code] = { net: 0, vat: 0, gross: 0, items: 0 };
-        const rate =
-          STATE.taxCategories.find((t) => t.code === code)?.rate || 0;
-        const fx = Number(s.exchange_rate || 1);
-        const lineGross = Number(it.line_total || 0) * fx;
-        // Prefer the VAT snapshot stored at checkout (exact); recompute
-        // from the category rate only for legacy rows without one.
-        const lineVat =
-          it.vat_amount != null
-            ? Number(it.vat_amount) * fx
-            : rate > 0
-              ? (lineGross * rate) / (100 + rate)
-              : 0;
-        taxGroups[code].gross += lineGross;
-        taxGroups[code].vat += lineVat;
-        taxGroups[code].net += lineGross - lineVat;
-        taxGroups[code].items += 1;
-      }),
-    );
+    (taxRows || []).forEach((r) => {
+      taxGroups[r.code] = {
+        net: Number(r.net || 0),
+        vat: Number(r.vat || 0),
+        gross: Number(r.gross || 0),
+        items: Number(r.items || 0),
+        qty: Number(r.qty || 0),
+      };
+    });
 
     const totalVatSales = Object.values(taxGroups).reduce(
       (a, g) => a + g.vat,

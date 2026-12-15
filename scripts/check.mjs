@@ -274,21 +274,39 @@ function blankStrings(code) {
   const stack = []; // brace depths at which ${ frames close
   let mode = "code";
   let depth = 0;
+  let prevSig = ""; // last significant code char (regex-vs-division heuristic)
+  let inClass = false;
   const blank = (i) => { if (code[i] !== "\n") out[i] = " "; };
   for (let i = 0; i < code.length; i++) {
     const ch = code[i];
     if (mode === "code") {
       // Comments must be blanked too — apostrophes in prose ("don't")
       // would otherwise flip the scanner into string mode and eat braces.
-      if (ch === "/" && code[i + 1] === "/") { mode = "linecomment"; blank(i); }
-      else if (ch === "/" && code[i + 1] === "*") { mode = "blockcomment"; blank(i); }
-      else if (ch === "'") mode = "sq";
+      if (ch === "/" && code[i + 1] === "/") { mode = "linecomment"; blank(i); continue; }
+      if (ch === "/" && code[i + 1] === "*") { mode = "blockcomment"; blank(i); continue; }
+      // Regex literal vs division: a slash where a value is expected
+      // (prev significant char is an operator/opener) starts a regex;
+      // otherwise it's division. Without this, /"/g poisons the scanner.
+      if (ch === "/" && /[(,=:[!&|?{};+\-*/%<>~^]/.test(prevSig)) { mode = "regex"; inClass = false; blank(i); continue; }
+      if (ch === "'") mode = "sq";
       else if (ch === '"') mode = "dq";
       else if (ch === "`") mode = "tpl";
       else if (ch === "{") depth++;
       else if (ch === "}") {
         depth--;
         if (stack.length && depth === stack[stack.length - 1]) { stack.pop(); mode = "tpl"; }
+      }
+      if (!/\s/.test(ch)) prevSig = ch;
+    } else if (mode === "regex") {
+      blank(i);
+      if (ch === "\\") { if (i + 1 < code.length) blank(i + 1); i++; }
+      else if (ch === "[") inClass = true;
+      else if (ch === "]") inClass = false;
+      else if (ch === "/" && !inClass) {
+        mode = "code";
+        prevSig = ")"; // a regex literal is a value; following / is division
+        // blank trailing flags (gimsuy...)
+        while (i + 1 < code.length && /[a-z]/.test(code[i + 1])) { i++; blank(i); }
       }
     } else if (mode === "linecomment") {
       if (ch === "\n") mode = "code";

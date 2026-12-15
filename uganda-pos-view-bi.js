@@ -34,12 +34,31 @@ async function fetchAllData() {
   const yearStart = new Date(new Date().getFullYear(), 0, 1).toISOString();
   const now = new Date();
 
+  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0,0,0,0);
+  const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const prevMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+  prevMonthEnd.setHours(23, 59, 59, 999);
+
+  // Server-side aggregates (v23) replace the previous 90-day full sales
+  // dump aggregated in the browser. Sales lists that the template still
+  // needs (top invoices, movement-check refs) use light column fetches.
   const [
-    salesRes, productsRes, customersRes, suppliersRes, categoriesRes,
+    summaryRes, seriesRes, byProductRes, byBranchRes, byCashierRes, byMethodRes, byCustomerRes, taxRowsRes,
+    topInvoicesRes, saleRefsRes,
+    productsRes, customersRes, suppliersRes, categoriesRes,
     branchesRes, stockRes, movementsRes, efrisRes, expensesRes,
     purchaseOrdersRes, batchRes, taxCatRes,
   ] = await Promise.all([
-    supabase.from("sales").select("*, sale_items(*)").eq("business_id", bid).gte("created_at", since90).order("created_at", { ascending: false }),
+    supabase.rpc("sales_summary", { p_business_id: bid, p_from: since90, p_to: now.toISOString() }),
+    supabase.rpc("sales_daily_series", { p_business_id: bid, p_from: since90, p_to: now.toISOString() }),
+    supabase.rpc("sales_by_product", { p_business_id: bid, p_from: since90, p_to: now.toISOString(), p_limit: null, p_sort: "revenue" }),
+    supabase.rpc("sales_by_branch", { p_business_id: bid, p_from: since90, p_to: now.toISOString() }),
+    supabase.rpc("sales_by_cashier", { p_business_id: bid, p_from: since90, p_to: now.toISOString() }),
+    supabase.rpc("sales_by_payment_method", { p_business_id: bid, p_from: since90, p_to: now.toISOString() }),
+    supabase.rpc("sales_by_customer", { p_business_id: bid, p_from: since90, p_to: now.toISOString() }),
+    supabase.rpc("tax_by_category", { p_business_id: bid, p_from: since90, p_to: now.toISOString() }),
+    supabase.from("sales").select("sale_number, grand_total_base, payment_status, created_at").eq("business_id", bid).neq("status", "voided").neq("sale_type", "quotation").gte("created_at", since90).order("grand_total_base", { ascending: false }).limit(10),
+    supabase.from("sales").select("id").eq("business_id", bid).neq("status", "voided").neq("sale_type", "quotation").gte("created_at", since90),
     supabase.from("products").select("*").eq("business_id", bid).eq("is_active", true),
     supabase.from("customers").select("*").eq("business_id", bid),
     supabase.from("suppliers").select("*").eq("business_id", bid),
@@ -54,33 +73,23 @@ async function fetchAllData() {
     supabase.from("tax_categories").select("*"),
   ]);
 
-  const allSales = (salesRes.data || []).filter(s => s.status !== "voided" && s.sale_type !== "quotation");
-  const today = now.toDateString();
-  const todaySales = allSales.filter(s => new Date(s.created_at).toDateString() === today);
-  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0,0,0,0);
-  const monthSales = allSales.filter(s => new Date(s.created_at) >= monthStart);
-  const yearSales = allSales.filter(s => new Date(s.created_at) >= new Date(now.getFullYear(), 0, 1));
+  const S90 = summaryRes.data || {};
+  const series = seriesRes.data || [];
+  const products = productsRes.data || [];
 
   // Build stock map
   const stockMap = {};
   (stockRes.data || []).forEach(s => { stockMap[s.product_id] = num(s.quantity); });
 
-  // 90-day product sales tally
-  // Cost per sale item: snapshot taken at sale time (v18) when present,
-  // else today's product cost. (Previously this read it.cost_price on
-  // rows that never had the column, so BI COGS was always 0.)
-  const costByProduct = Object.fromEntries((productsRes.data || []).map(p => [p.id, num(p.cost_price || 0)]));
+  // 90-day product sales tally from server aggregate (v23). Cost uses the
+  // v18 snapshot with current-cost fallback, computed in SQL.
   const prodSales = {};
-  allSales.forEach(s => (s.sale_items || []).forEach(it => {
-    if (!prodSales[it.product_id]) prodSales[it.product_id] = { qty: 0, revenue: 0, cost: 0, name: it.product_name };
-    prodSales[it.product_id].qty += num(it.quantity);
-    prodSales[it.product_id].revenue += num(it.line_total || num(it.quantity) * num(it.unit_price));
-    prodSales[it.product_id].cost += num(it.quantity) * (it.cost_price != null ? num(it.cost_price) : (costByProduct[it.product_id] || 0));
-  }));
+  (byProductRes.data || []).forEach(r => {
+    if (r.product_id) prodSales[r.product_id] = { qty: num(r.qty), revenue: num(r.revenue), cost: num(r.cost), name: r.product_name };
+  });
 
   // Category sales
   const catSales = {};
-  const products = productsRes.data || [];
   products.forEach(p => {
     if (prodSales[p.id]) {
       const catId = p.category_id || "uncategorized";
@@ -91,58 +100,39 @@ async function fetchAllData() {
     }
   });
 
-  // Branch sales
+  // Branch sales (server-aggregated; VAT now base-converted)
   const branchSales = {};
-  allSales.forEach(s => {
-    const bid2 = s.branch_id || "unknown";
-    if (!branchSales[bid2]) branchSales[bid2] = { count: 0, revenue: 0, vat: 0 };
-    branchSales[bid2].count++;
-    branchSales[bid2].revenue += num(s.grand_total_base);
-    branchSales[bid2].vat += num(s.vat_total);
+  (byBranchRes.data || []).forEach(r => {
+    branchSales[r.branch_id || "unknown"] = { count: Number(r.txns || 0), revenue: num(r.revenue), vat: num(r.vat) };
   });
 
-  // Cashier sales
+  // Cashier sales (server-aggregated)
   const cashierSales = {};
-  allSales.forEach(s => {
-    const cid = s.created_by || s.cashier_id || "unknown";
-    if (!cashierSales[cid]) cashierSales[cid] = { count: 0, revenue: 0 };
-    cashierSales[cid].count++;
-    cashierSales[cid].revenue += num(s.grand_total_base);
+  (byCashierRes.data || []).forEach(r => {
+    cashierSales[r.cashier_id || "unknown"] = { count: Number(r.txns || 0), revenue: num(r.revenue) };
   });
 
-  // Payment method breakdown
+  // Payment method breakdown (server-aggregated from payments rows;
+  // previously read a non-existent sales.payment_method column and
+  // always reported "unknown")
   const payMethods = {};
-  allSales.forEach(s => {
-    const pm = s.payment_method || "unknown";
-    if (!payMethods[pm]) payMethods[pm] = { count: 0, total: 0 };
-    payMethods[pm].count++;
-    payMethods[pm].total += num(s.grand_total_base);
+  (byMethodRes.data || []).forEach(r => {
+    payMethods[r.method || "unknown"] = { count: Number(r.payment_count || 0), total: num(r.amount) };
   });
 
-  // Customer sales
+  // Customer sales (server-aggregated)
   const custSales = {};
-  allSales.forEach(s => {
-    const cid = s.customer_id || "walk-in";
-    if (!custSales[cid]) custSales[cid] = { count: 0, total: 0, first: s.created_at, last: s.created_at };
-    custSales[cid].count++;
-    custSales[cid].total += num(s.grand_total_base);
-    if (s.created_at < custSales[cid].first) custSales[cid].first = s.created_at;
-    if (s.created_at > custSales[cid].last) custSales[cid].last = s.created_at;
+  (byCustomerRes.data || []).forEach(r => {
+    custSales[r.customer_id || "walk-in"] = { count: Number(r.txn_count || 0), total: num(r.total), first: r.first_at, last: r.last_at };
   });
 
-  // Daily sales for 30 days
-  const dailySales = [];
-  for (let i = 29; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 86400000);
-    const ds = d.toDateString();
-    const dayTxns = allSales.filter(s => new Date(s.created_at).toDateString() === ds);
-    dailySales.push({
-      date: d.toISOString().slice(0, 10),
-      label: d.toLocaleDateString("en", { month: "short", day: "numeric" }),
-      count: dayTxns.length,
-      revenue: dayTxns.reduce((a, s) => a + num(s.grand_total_base), 0),
-    });
-  }
+  // Daily sales for 30 days (from daily series)
+  const dailySales = series.slice(-30).map(r => ({
+    date: String(r.day).slice(0, 10),
+    label: new Date(r.day).toLocaleDateString("en", { month: "short", day: "numeric" }),
+    count: Number(r.orders || 0),
+    revenue: num(r.revenue),
+  }));
 
   // Expenses
   const expenses = expensesRes.data || [];
@@ -180,28 +170,37 @@ async function fetchAllData() {
     return d >= now && d <= new Date(now.getTime() + 30 * 86400000);
   });
 
-  // Totals
-  const totalRevenue90 = allSales.reduce((a, s) => a + num(s.grand_total_base), 0);
-  const totalRevenueMonth = monthSales.reduce((a, s) => a + num(s.grand_total_base), 0);
-  const totalVat90 = allSales.reduce((a, s) => a + num(s.vat_total), 0);
+  // Totals (from server aggregates; VAT now base-converted)
+  const txnCount90 = Number(S90.txn_count || 0);
+  const totalRevenue90 = Number(S90.total_sales || 0);
+  const totalRevenueMonth = series.filter(r => new Date(r.day) >= monthStart).reduce((a, r) => a + num(r.revenue), 0);
+  const monthTxnCount = series.filter(r => new Date(r.day) >= monthStart).reduce((a, r) => a + Number(r.orders || 0), 0);
+  const todayTxnCount = series.length ? Number(series[series.length - 1].orders || 0) : 0;
+  const totalVat90 = Number(S90.total_vat || 0);
   const totalCOGS = Object.values(prodSales).reduce((a, p) => a + p.cost, 0);
   const grossProfit = totalRevenue90 - totalCOGS;
   const outstandingAR = (customersRes.data || []).reduce((a, c) => a + num(c.balance), 0);
   const outstandingAP = (suppliersRes.data || []).reduce((a, s) => a + num(s.balance), 0);
-  const avgOrderValue = allSales.length > 0 ? totalRevenue90 / allSales.length : 0;
+  const avgOrderValue = txnCount90 > 0 ? totalRevenue90 / txnCount90 : 0;
 
-  // Previous month for comparison
-  const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const prevMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0);
-  const prevMonthSales = allSales.filter(s => {
-    const d = new Date(s.created_at);
+  // Previous month for comparison (from daily series)
+  const prevMonthRevenue = series.filter(r => {
+    const d = new Date(r.day);
     return d >= prevMonthStart && d <= prevMonthEnd;
-  });
-  const prevMonthRevenue = prevMonthSales.reduce((a, s) => a + num(s.grand_total_base), 0);
+  }).reduce((a, r) => a + num(r.revenue), 0);
   const revenueGrowth = prevMonthRevenue > 0 ? ((totalRevenueMonth - prevMonthRevenue) / prevMonthRevenue * 100) : 0;
 
+  const lineDiscountTotal = Number(S90.line_discount || 0);
+  const cashCollected90 = Number(S90.paid_amount || 0);
+  const withCustomerCount90 = Number(S90.with_customer_count || 0);
+  const taxBreakdown = {};
+  (taxRowsRes.data || []).forEach(r => { taxBreakdown[r.code] = { qty: num(r.qty), net: num(r.net), vat: num(r.vat) }; });
+  const topInvoices = topInvoicesRes.data || [];
+  const saleRefs = saleRefsRes.data || [];
+
   DATA = {
-    allSales, todaySales, monthSales, yearSales,
+    txnCount90, todayTxnCount, monthTxnCount, topInvoices, saleRefs,
+    taxBreakdown, cashCollected90, lineDiscountTotal, withCustomerCount90,
     products, customers: customersRes.data || [], suppliers: suppliersRes.data || [],
     categories: categoriesRes.data || [], branches: branchesRes.data || [],
     stockMap, movements: movementsRes.data || [],
@@ -351,7 +350,7 @@ function renderExecutive(el, d) {
 
   // Health Score (0-100)
   let score = 0;
-  if (d.allSales.length > 0) score += Math.min(20, d.allSales.length / 2);
+  if (d.txnCount90 > 0) score += Math.min(20, d.txnCount90 / 2);
   if (num(gm) > 30) score += 20; else if (num(gm) > 15) score += 10;
   if (d.revenueGrowth > 0) score += Math.min(15, d.revenueGrowth);
   if (d.lowStock.length === 0) score += 10; else score += Math.max(0, 10 - d.lowStock.length);
@@ -388,11 +387,11 @@ function renderExecutive(el, d) {
     </div>
 
     <div class="kpi-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">
-      ${kpi("💰", "Total Revenue (90d)", fmtMoney(d.totalRevenue90, baseCurrency()), { trend: d.revenueGrowth, sub: `${fmtN(d.allSales.length)} transactions` })}
-      ${kpi("📈", "This Month", fmtMoney(d.totalRevenueMonth, baseCurrency()), { sub: `${fmtN(d.monthSales.length)} sales` })}
+      ${kpi("💰", "Total Revenue (90d)", fmtMoney(d.totalRevenue90, baseCurrency()), { trend: d.revenueGrowth, sub: `${fmtN(d.txnCount90)} transactions` })}
+      ${kpi("📈", "This Month", fmtMoney(d.totalRevenueMonth, baseCurrency()), { sub: `${fmtN(d.monthTxnCount)} sales` })}
       ${kpi("💵", "Gross Profit", fmtMoney(d.grossProfit, baseCurrency()), { color: d.grossProfit >= 0 ? "var(--success)" : "var(--danger)", sub: `Margin: ${gm}%` })}
       ${kpi("🏦", "Net Profit", fmtMoney(netProfit, baseCurrency()), { color: netProfit >= 0 ? "var(--success)" : "var(--danger)", sub: `Margin: ${nm}%` })}
-      ${kpi("🛒", "Avg Order Value", fmtMoney(d.avgOrderValue, baseCurrency()), { sub: `${fmtN(d.allSales.length)} orders` })}
+      ${kpi("🛒", "Avg Order Value", fmtMoney(d.avgOrderValue, baseCurrency()), { sub: `${fmtN(d.txnCount90)} orders` })}
       ${kpi("📦", "Inventory Value", fmtMoney(d.totalStockValue, baseCurrency()), { sub: `${fmtN(d.products.length)} products · ${fmtN(d.outOfStock.length)} OOS` })}
       ${kpi("👥", "Customers", fmtN(d.customers.length), { sub: `${activeCust} active (30d)` })}
       ${kpi("🏢", "Suppliers", fmtN(d.suppliers.length), { sub: `${fmtN(d.pos.length)} POs` })}
@@ -510,17 +509,12 @@ function renderSales(el, d) {
   const bottom5 = prodEntries.slice(-5).reverse();
 
   // Discount analysis
-  let totalDiscount = 0;
-  d.allSales.forEach(s => (s.sale_items || []).forEach(it => {
-    const orig = num(it.quantity) * num(it.unit_price);
-    const actual = num(it.line_total || orig);
-    if (orig > actual) totalDiscount += orig - actual;
-  }));
+  const totalDiscount = d.lineDiscountTotal || 0;
 
   el.innerHTML = `
     <div class="kpi-grid" style="margin-bottom:16px">
       ${kpi("💰", "Total Revenue (90d)", fmtMoney(d.totalRevenue90, baseCurrency()), { trend: d.revenueGrowth })}
-      ${kpi("🧾", "Transactions", fmtN(d.allSales.length), { sub: `${fmtN(d.todaySales.length)} today` })}
+      ${kpi("🧾", "Transactions", fmtN(d.txnCount90), { sub: `${fmtN(d.todayTxnCount)} today` })}
       ${kpi("🛒", "Avg Order", fmtMoney(d.avgOrderValue, baseCurrency()))}
       ${kpi("📦", "Units Sold", fmtN(Object.values(d.prodSales).reduce((a, p) => a + p.qty, 0)))}
       ${kpi("💸", "Discounts", fmtMoney(totalDiscount, baseCurrency()))}
@@ -574,7 +568,7 @@ function renderSales(el, d) {
     <div class="card" style="margin-top:16px">
       <div class="card-title">🏆 Top Invoices (90d)</div>
       ${renderMiniTable(
-        d.allSales.sort((a,b) => num(b.grand_total_base) - num(a.grand_total_base)).slice(0,10).map(s => [
+        d.topInvoices.map(s => [
           s.invoice_number || s.sale_number || s.id?.slice(0,8) || "—",
           fmtMoney(s.grand_total_base, baseCurrency()),
           s.payment_status || "—",
@@ -897,8 +891,7 @@ function renderFinancial(el, d) {
   const nm = d.totalRevenue90 > 0 ? (netProfit / d.totalRevenue90 * 100).toFixed(1) : "0.0";
 
   // Cash collected (from sales)
-  const cashCollected = d.allSales.filter(s => s.payment_status === "paid" || s.payment_method !== "credit")
-    .reduce((a, s) => a + num(s.grand_total_base), 0);
+  const cashCollected = d.cashCollected90 || 0; // payments actually collected (amount_base)
 
   el.innerHTML = `
     <div class="card" style="margin-bottom:16px">
@@ -946,16 +939,7 @@ function renderFinancial(el, d) {
 // 7. TAX & EFRIS REPORT
 // =====================================================================
 function renderTax(el, d) {
-  const taxBreakdown = {};
-  d.allSales.forEach(s => (s.sale_items || []).forEach(it => {
-    const code = it.tax_category_code || "VAT";
-    if (!taxBreakdown[code]) taxBreakdown[code] = { qty: 0, net: 0, vat: 0 };
-    const lineTotal = num(it.line_total || num(it.quantity) * num(it.unit_price));
-    const vatAmt = num(it.vat_amount || 0);
-    taxBreakdown[code].qty += num(it.quantity);
-    taxBreakdown[code].net += lineTotal - vatAmt;
-    taxBreakdown[code].vat += vatAmt;
-  }));
+  const taxBreakdown = d.taxBreakdown || {}; // server-aggregated (v23)
 
   // Customer TIN coverage
   const custWithTIN = d.customers.filter(c => c.tin_number).length;
@@ -1064,8 +1048,7 @@ function renderOperations(el, d) {
 
   // Orphan stock movements (product deleted)
   // Check for missing stock movements after sales
-  const salesWithItems = d.allSales.filter(s => s.sale_items?.length > 0);
-  const missingMovements = salesWithItems.filter(s => {
+  const missingMovements = (d.saleRefs || []).filter(s => {
     return !d.movements.some(m => m.reference === s.id?.toString() || m.type === "sale" && m.reference === s.id?.toString());
   });
   if (missingMovements.length > 0) issues.push({ severity: "warning", title: "Missing Stock Movements", detail: `${missingMovements.length} sales may lack corresponding stock movements`, fix: "Verify trigger trg_apply_sale_stock is active" });
@@ -1111,7 +1094,7 @@ function renderOperations(el, d) {
           <div style="display:flex;justify-content:space-between"><span>Suppliers</span><b>${fmtN(d.suppliers.length)}</b></div>
           <div style="display:flex;justify-content:space-between"><span>Categories</span><b>${fmtN(d.categories.length)}</b></div>
           <div style="display:flex;justify-content:space-between"><span>Branches</span><b>${fmtN(d.branches.length)}</b></div>
-          <div style="display:flex;justify-content:space-between"><span>Sales (90d)</span><b>${fmtN(d.allSales.length)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span>Sales (90d)</span><b>${fmtN(d.txnCount90)}</b></div>
           <div style="display:flex;justify-content:space-between"><span>Stock Movements</span><b>${fmtN(d.movements.length)}</b></div>
           <div style="display:flex;justify-content:space-between"><span>Expenses</span><b>${fmtN(d.expenses.length)}</b></div>
         </div>
@@ -1123,7 +1106,7 @@ function renderOperations(el, d) {
           <div style="display:flex;justify-content:space-between"><span>Products with Supplier</span><b>${fmtN(d.products.filter(p => p.supplier_id).length)}/${fmtN(d.products.length)}</b></div>
           <div style="display:flex;justify-content:space-between"><span>Products with SKU</span><b>${fmtN(d.products.filter(p => p.sku).length)}/${fmtN(d.products.length)}</b></div>
           <div style="display:flex;justify-content:space-between"><span>Customers with TIN</span><b>${fmtN(d.customers.filter(c => c.tin_number).length)}/${fmtN(d.customers.length)}</b></div>
-          <div style="display:flex;justify-content:space-between"><span>Sales with Customer</span><b>${fmtN(d.allSales.filter(s => s.customer_id).length)}/${fmtN(d.allSales.length)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span>Sales with Customer</span><b>${fmtN(d.withCustomerCount90)}/${fmtN(d.txnCount90)}</b></div>
         </div>
       </div>
     </div>
@@ -1246,9 +1229,7 @@ function renderForecasting(el, d) {
 
   // Products likely to stock out (below 2x daily average)
   const dailyProdSales = {};
-  d.allSales.forEach(s => (s.sale_items || []).forEach(it => {
-    dailyProdSales[it.product_id] = (dailyProdSales[it.product_id] || 0) + num(it.quantity);
-  }));
+  Object.entries(d.prodSales || {}).forEach(([pid, p]) => { dailyProdSales[pid] = p.qty; });
   const avgDailyPerProduct = {};
   Object.entries(dailyProdSales).forEach(([pid, qty]) => {
     avgDailyPerProduct[pid] = qty / Math.max(1, daily.length);

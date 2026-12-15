@@ -259,7 +259,7 @@ function buildProductBars(topProducts, maxQty) {
 }
 
 // ── Quick Insights ──
-function generateInsights(allSales, currentData, prevData, topProducts, lowStock, baseCurrency) {
+function generateInsights(currentData, prevData, topProducts, lowStock, baseCurrency) {
   const insights = [];
   const curTotal = sum(currentData, d => d.revenue);
   const prevTotal = sum(prevData, d => d.revenue);
@@ -295,38 +295,85 @@ export async function renderDashboard(root) {
   const baseCurrency = STATE.business?.base_currency || "UGX";
   const since = new Date(); since.setDate(since.getDate() - 90);
 
+  const nowTs = new Date();
+  const seriesFrom = new Date(nowTs); seriesFrom.setDate(seriesFrom.getDate() - 729);
+  const since90 = new Date(Date.now() - 90 * dayMs);
+  const prev90Start = new Date(Date.now() - 180 * dayMs);
+  const prev90End = new Date(Date.now() - 90 * dayMs);
+  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+  const yearStart = new Date(new Date().getFullYear(), 0, 1);
+  const bizId = STATE.business.id;
+
+  // Server-side aggregates (v23): a 730-day daily series + window summaries
+  // replace the previous 90-day full sales dump aggregated in the browser.
+  // (Year views previously only ever had 90 days of data behind them.)
   const [
-    { data: sales },
+    { data: seriesRaw },
+    { data: summary90Raw },
+    { data: summaryPrevRaw },
     { data: efrisRows },
     { data: customers },
-    { data: branchSales },
+    { data: branchRowsRaw },
     { data: expiringBatches },
-    { data: returns },
+    { data: topProdRows },
+    { data: recent },
   ] = await Promise.all([
-    supabase.from("sales").select("*, sale_items(*), payments(*)").eq("business_id", STATE.business.id).gte("created_at", since.toISOString()).order("created_at", { ascending: false }),
+    supabase.rpc("sales_daily_series", { p_business_id: bizId, p_from: seriesFrom.toISOString(), p_to: nowTs.toISOString() }),
+    supabase.rpc("sales_summary", { p_business_id: bizId, p_from: since90.toISOString(), p_to: nowTs.toISOString() }),
+    supabase.rpc("sales_summary", { p_business_id: bizId, p_from: prev90Start.toISOString(), p_to: prev90End.toISOString() }),
     supabase.from("efris_invoices").select("status").eq("business_id", STATE.business.id),
     supabase.from("customers").select("balance, created_at").eq("business_id", STATE.business.id),
     STATE.branches.length > 1
-      ? supabase.from("sales").select("branch_id, grand_total_base, vat_total, exchange_rate, status, sale_type, created_at, payment_status").eq("business_id", STATE.business.id).gte("created_at", new Date(new Date().getFullYear(), 0, 1).toISOString())
+      ? supabase.rpc("sales_by_branch", { p_business_id: bizId, p_from: yearStart.toISOString(), p_to: nowTs.toISOString() })
       : { data: [] },
     supabase.from("stock_batches").select("*, product:products(name, unit), branch:branches(name)").eq("business_id", STATE.business.id).gt("quantity", 0).not("expiry_date", "is", null).lte("expiry_date", new Date(Date.now() + 30 * dayMs).toISOString().slice(0, 10)).order("expiry_date", { ascending: true }).limit(20),
-    supabase.from("sales_returns").select("refund_amount, status, created_at").eq("business_id", STATE.business.id).gte("created_at", since.toISOString()),
+    supabase.rpc("sales_by_product", { p_business_id: bizId, p_from: since90.toISOString(), p_to: nowTs.toISOString(), p_limit: 5, p_sort: "qty" }),
+    supabase.from("sales").select("sale_number, created_at, grand_total_base, payment_status, currency_code").eq("business_id", STATE.business.id).neq("status", "voided").neq("sale_type", "quotation").order("created_at", { ascending: false }).limit(8),
   ]);
 
-  const allSales = (sales || []).filter(s => s.status !== "voided" && s.sale_type !== "quotation");
-  const allReturns = returns || [];
-  const todayStr = new Date().toDateString();
-  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
-  const yearStart = new Date(new Date().getFullYear(), 0, 1);
+  const S90 = summary90Raw || {};
+  const SPrev = summaryPrevRaw || {};
+  const series = (seriesRaw || []).map((r) => {
+    const revenue = Number(r.revenue || 0);
+    const orders = Number(r.orders || 0);
+    return {
+      date: new Date(r.day),
+      label: "",
+      revenue,
+      orders,
+      avgSale: orders > 0 ? Math.round(revenue / orders) : 0,
+      discount: Number(r.discount || 0),
+      vat: Number(r.vat || 0),
+      items: Number(r.items || 0),
+      paid: Number(r.paid_amount || 0),
+      returns: Number(r.returns_amount || 0),
+      returnsCount: Number(r.returns_count || 0),
+    };
+  });
+  const withLabels = (rows) =>
+    rows.map((r) => ({
+      ...r,
+      label:
+        rows.length <= 7
+          ? r.date.toLocaleDateString("en", { weekday: "short" })
+          : rows.length <= 31
+            ? r.date.toLocaleDateString("en", { day: "numeric", month: "short" })
+            : r.date.toLocaleDateString("en", { month: "short", day: "numeric" }),
+    }));
+  const tail = (n, skip = 0) =>
+    withLabels(series.slice(Math.max(0, series.length - skip - n), skip ? series.length - skip : undefined));
+  const sumRows = (rows, fn) => rows.reduce((a, r) => a + fn(r), 0);
 
-  const todaySales = allSales.filter(s => new Date(s.created_at).toDateString() === todayStr);
-  const monthSales = allSales.filter(s => new Date(s.created_at) >= monthStart);
-  const yearSales = allSales.filter(s => new Date(s.created_at) >= yearStart);
-
-  const todayTotal = sum(todaySales, s => Number(s.grand_total_base || 0));
-  const monthTotal = sum(monthSales, s => Number(s.grand_total_base || 0));
-  const yearTotal = sum(yearSales, s => Number(s.grand_total_base || 0));
-  const monthVat = sum(monthSales, s => Number(s.vat_total || 0) * Number(s.exchange_rate || 1));
+  const todayRows = tail(1);
+  const todayTotal = sumRows(todayRows, (r) => r.revenue);
+  const todayTxnCount = sumRows(todayRows, (r) => r.orders);
+  const monthRows = series.filter((r) => r.date >= monthStart);
+  const monthTotal = sumRows(monthRows, (r) => r.revenue);
+  const monthVat = sumRows(monthRows, (r) => r.vat);
+  const yearRows = series.filter((r) => r.date >= yearStart);
+  const yearTotal = sumRows(yearRows, (r) => r.revenue);
+  const rows90 = tail(90);
+  const txnCount90 = Number(S90.txn_count || 0);
 
   const lowStock = lowStockProducts();
   const expiryAlerts = (expiringBatches || []).length;
@@ -334,88 +381,58 @@ export async function renderDashboard(root) {
   const skuCount = STATE.products.length;
   const outstandingBalance = (customers || []).reduce((a, c) => a + Number(c.balance || 0), 0);
 
-  // Returns for the period
-  const returnsMap365 = buildReturnsMap(allReturns, 365);
-  const returnsMap90 = buildReturnsMap(allReturns, 90);
-  const totalReturns90 = Object.values(returnsMap90).reduce((a, v) => a + v, 0);
-
-  // Extended KPI computations
-  const totalDiscount90 = sum(allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)), s => Number(s.discount_total || 0));
-  const totalVat90 = sum(allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)), s => Number(s.vat_total || 0) * Number(s.exchange_rate || 1));
-  const totalItemsSold = allSales.reduce((a, s) => a + (s.sale_items || []).reduce((b, it) => b + Number(it.quantity || 0), 0), 0);
-  const uniqueCustomers = new Set(allSales.map(s => s.customer_id).filter(Boolean)).size;
-  const totalRevenue90 = sum(allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)), s => Number(s.grand_total_base || 0));
+  const totalReturns90 = sumRows(rows90, (r) => r.returns);
+  const returnsTxnCount90 = sumRows(rows90, (r) => r.returnsCount);
+  const totalDiscount90 = Number(S90.total_discount || 0);
+  const totalVat90 = Number(S90.total_vat || 0);
+  const totalItemsSold = Number(S90.items_sold || 0);
+  const uniqueCustomers = Number(S90.unique_customers || 0);
+  const totalRevenue90 = Number(S90.total_sales || 0);
   const netSales90 = totalRevenue90 - totalDiscount90 - totalReturns90;
-
-  // Gross profit (revenue - cost of goods sold)
-  const grossProfit90 = allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)).reduce((a, s) => {
-    return a + (s.sale_items || []).reduce((b, it) => {
-      const product = STATE.products.find(p => p.id === it.product_id);
-      const cost = product ? Number(product.cost_price || 0) : 0;
-      return b + (Number(it.unit_price || 0) - cost) * Number(it.quantity || 0);
-    }, 0);
-  }, 0);
+  const grossProfit90 = Number(S90.gross_profit || 0);
   const grossProfitPct = totalRevenue90 > 0 ? Math.round((grossProfit90 / totalRevenue90) * 100) : 0;
 
-  // Previous period comparisons (last 90 days vs the 90 before that)
-  const prev90Start = new Date(Date.now() - 180 * dayMs);
-  const prev90End = new Date(Date.now() - 90 * dayMs);
-  const prevSales = allSales.filter(s => { const t = new Date(s.created_at); return t >= prev90Start && t < prev90End; });
-  const prevRevenue = sum(prevSales, s => Number(s.grand_total_base || 0));
-  const prevOrders = prevSales.length;
-  const prevDiscount = sum(prevSales, s => Number(s.discount_total || 0));
-  const prevVat = sum(prevSales, s => Number(s.vat_total || 0) * Number(s.exchange_rate || 1));
-  const prevItems = prevSales.reduce((a, s) => a + (s.sale_items || []).reduce((b, it) => b + Number(it.quantity || 0), 0), 0);
-  const prevCustomers = new Set(prevSales.map(s => s.customer_id).filter(Boolean)).size;
-  const prevReturns = Object.values(buildReturnsMap(allReturns, 180)).slice(0, 90).reduce((a, v) => a + v, 0);
+  const prevRevenue = Number(SPrev.total_sales || 0);
+  const prevOrders = Number(SPrev.txn_count || 0);
+  const prevDiscount = Number(SPrev.total_discount || 0);
+  const prevVat = Number(SPrev.total_vat || 0);
+  const prevItems = Number(SPrev.items_sold || 0);
+  const prevCustomers = Number(SPrev.unique_customers || 0);
+  const prevReturns = sumRows(tail(90, 90), (r) => r.returns);
 
-  // Collection rate
-  const totalAmount90 = sum(allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)), s => Number(s.grand_total_base || 0));
-  const paidAmount90 = allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)).reduce((a, s) => a + (s.payments || []).reduce((p, q) => p + Number(q.amount_base || 0), 0), 0);
-  const collectionPct = totalAmount90 > 0 ? Math.round((paidAmount90 / totalAmount90) * 100) : 0;
+  const paidAmount90 = Number(S90.paid_amount || 0);
+  const collectionPct = totalRevenue90 > 0 ? Math.round((paidAmount90 / totalRevenue90) * 100) : 0;
 
-  const productTally = {};
-  allSales.forEach(s => (s.sale_items || []).forEach(it => { productTally[it.product_name] = (productTally[it.product_name] || 0) + Number(it.quantity); }));
-  const topProducts = Object.entries(productTally).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const topProducts = (topProdRows || []).map((r) => [r.product_name, Number(r.qty || 0)]);
   const maxProductQty = topProducts.length ? topProducts[0][1] : 1;
 
   const efrisCounts = { pending: 0, queued: 0, accepted: 0, rejected: 0, failed: 0 };
   (efrisRows || []).forEach(r => { efrisCounts[r.status] = (efrisCounts[r.status] || 0) + 1; });
 
-  const recent = allSales.slice(0, 8);
-
-  // Yesterday trend
-  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(0, 0, 0, 0);
-  const yesterdayEnd = new Date(yesterday); yesterdayEnd.setHours(23, 59, 59, 999);
-  const yesterdaySales = allSales.filter(s => { const t = new Date(s.created_at); return t >= yesterday && t <= yesterdayEnd; });
-  const yesterdayTotal = sum(yesterdaySales, s => Number(s.grand_total_base || 0));
+  const yesterdayTotal = series.length > 1 ? series[series.length - 2].revenue : 0;
   const todayTrend = yesterdayTotal > 0 ? (((todayTotal - yesterdayTotal) / yesterdayTotal) * 100).toFixed(1) : null;
 
-  // Payment status
-  const paidCount = allSales.filter(s => s.payment_status === "paid").length;
-  const creditCount = allSales.filter(s => s.payment_status === "credit").length;
-  const otherCount = allSales.length - paidCount - creditCount;
+  const paidCount = Number(S90.paid_count || 0);
+  const creditCount = Number(S90.credit_count || 0);
+  const otherCount = txnCount90 - paidCount - creditCount;
 
-  // Pre-compute data for each period (used by filters)
   const periodData = {
-    today: buildDailyData(allSales, 1, baseCurrency, returnsMap90),
-    "7d": buildDailyData(allSales, 7, baseCurrency, returnsMap90),
-    "30d": buildDailyData(allSales, 30, baseCurrency, returnsMap90),
-    "90d": buildDailyData(allSales, 90, baseCurrency, returnsMap365),
-    year: buildDailyData(allSales, 365, baseCurrency, returnsMap365),
+    today: tail(1),
+    "7d": tail(7),
+    "30d": tail(30),
+    "90d": tail(90),
+    year: tail(365),
   };
   const periodPrevData = {
-    today: buildDailyData(allSales, 1, baseCurrency, returnsMap90),
-    "7d": (() => { const d = new Date(); d.setDate(d.getDate() - 14); const s = new Date(d); s.setDate(s.getDate() - 6); const arr = []; for (let i = 6; i >= 0; i--) { const dd = new Date(s); dd.setDate(dd.getDate() + i); dd.setHours(0,0,0,0); const de = new Date(dd); de.setHours(23,59,59,999); arr.push({ date: dd, label: dd.toLocaleDateString("en",{weekday:"short"}), revenue: allSales.filter(s2 => { const t = new Date(s2.created_at); return t >= dd && t <= de; }).reduce((a,s2) => a + Number(s2.grand_total_base||0), 0), orders: allSales.filter(s2 => { const t = new Date(s2.created_at); return t >= dd && t <= de; }).length, avgSale: 0 }); } arr.forEach(d2 => { d2.avgSale = d2.orders > 0 ? Math.round(d2.revenue / d2.orders) : 0; }); return arr; })(),
-    "30d": (() => { const s = new Date(); s.setDate(s.getDate() - 60); const arr = []; for (let i = 29; i >= 0; i--) { const dd = new Date(s); dd.setDate(dd.getDate() + i); dd.setHours(0,0,0,0); const de = new Date(dd); de.setHours(23,59,59,999); const ds = allSales.filter(s2 => { const t = new Date(s2.created_at); return t >= dd && t <= de; }); arr.push({ date: dd, label: dd.toLocaleDateString("en",{day:"numeric",month:"short"}), revenue: ds.reduce((a,s2) => a + Number(s2.grand_total_base||0), 0), orders: ds.length, avgSale: 0 }); } arr.forEach(d2 => { d2.avgSale = d2.orders > 0 ? Math.round(d2.revenue / d2.orders) : 0; }); return arr; })(),
-    "90d": (() => { const s = new Date(); s.setDate(s.getDate() - 180); const weeks = []; for (let i = 11; i >= 0; i--) { const ws = new Date(s); ws.setDate(ws.getDate() + i * 14); const we = new Date(ws); we.setDate(we.getDate() + 13); const ds = allSales.filter(s2 => { const t = new Date(s2.created_at); return t >= ws && t <= we; }); weeks.push({ date: ws, label: ws.toLocaleDateString("en",{month:"short",day:"numeric"}), revenue: ds.reduce((a,s2) => a + Number(s2.grand_total_base||0), 0), orders: ds.length, avgSale: 0 }); } weeks.forEach(d2 => { d2.avgSale = d2.orders > 0 ? Math.round(d2.revenue / d2.orders) : 0; }); return weeks; })(),
-    year: (() => { const months = []; for (let i = 11; i >= 0; i--) { const ms2 = new Date(); ms2.setMonth(ms2.getMonth() - i, 1); ms2.setHours(0,0,0,0); const me = new Date(ms2); me.setMonth(me.getMonth() + 1, 0); me.setHours(23,59,59,999); const ds = allSales.filter(s2 => { const t = new Date(s2.created_at); return t >= ms2 && t <= me; }); months.push({ date: ms2, label: ms2.toLocaleDateString("en",{month:"short"}), revenue: ds.reduce((a,s2) => a + Number(s2.grand_total_base||0), 0), orders: ds.length, avgSale: 0 }); } months.forEach(d2 => { d2.avgSale = d2.orders > 0 ? Math.round(d2.revenue / d2.orders) : 0; }); return months; })(),
+    today: tail(1, 1),
+    "7d": tail(7, 7),
+    "30d": tail(30, 30),
+    "90d": tail(90, 90),
+    year: tail(365, 365),
   };
 
-  // Insights
-  const insights = generateInsights(allSales, periodData["7d"], periodPrevData["7d"], topProducts, lowStock, baseCurrency);
+  const insights = generateInsights(periodData["7d"], periodPrevData["7d"], topProducts, lowStock, baseCurrency);
 
-  // Donut
   const donutTotal = paidCount + creditCount + otherCount || 1;
   const donutR = 36, donutStroke = 12;
   const circumference = 2 * Math.PI * donutR;
@@ -427,18 +444,14 @@ export async function renderDashboard(root) {
       ${paidCount > 0 ? `<circle cx="50" cy="50" r="${donutR}" fill="none" stroke="#16a34a" stroke-width="${donutStroke}" stroke-dasharray="${donutArc(paidCount)}" stroke-dashoffset="0" transform="rotate(-90 50 50)" />` : ""}
       ${creditCount > 0 ? `<circle cx="50" cy="50" r="${donutR}" fill="none" stroke="#f59e0b" stroke-width="${donutStroke}" stroke-dasharray="${donutArc(creditCount)}" stroke-dashoffset="${-(paidCount / donutTotal) * circumference}" transform="rotate(-90 50 50)" />` : ""}
       ${otherCount > 0 ? `<circle cx="50" cy="50" r="${donutR}" fill="none" stroke="#9ca3af" stroke-width="${donutStroke}" stroke-dasharray="${donutArc(otherCount)}" stroke-dashoffset="${-((paidCount + creditCount) / donutTotal) * circumference}" transform="rotate(-90 50 50)" />` : ""}
-      <text x="50" y="48" text-anchor="middle" font-size="14" font-weight="800" fill="currentColor">${allSales.length}</text>
+      <text x="50" y="48" text-anchor="middle" font-size="14" font-weight="800" fill="currentColor">${txnCount90}</text>
       <text x="50" y="60" text-anchor="middle" font-size="7" fill="var(--text-muted)">sales</text>
     </svg>`;
 
-  // Branch comparison
+  // Branch comparison (YTD, server-aggregated)
   let branchComparison = "";
-  if (STATE.branches.length > 1 && branchSales?.length) {
-    const branchSalesFiltered = branchSales.filter(s => s.status !== "voided" && s.sale_type !== "quotation");
-    const branchMap = {};
-    (STATE.branches || []).forEach(b => { branchMap[b.id] = { name: b.name, total: 0, vat: 0, count: 0, paid: 0, credit: 0 }; });
-    branchSalesFiltered.forEach(s => { const bm = branchMap[s.branch_id]; if (!bm) return; bm.total += Number(s.grand_total_base || 0); bm.vat += Number(s.vat_total || 0) * Number(s.exchange_rate || 1); bm.count++; if (s.payment_status === "paid") bm.paid++; else if (s.payment_status === "credit") bm.credit++; });
-    const rows = Object.values(branchMap).sort((a, b) => b.total - a.total);
+  if (STATE.branches.length > 1 && branchRowsRaw?.length) {
+    const rows = branchRowsRaw.map(r => ({ name: r.branch_name || "Main Branch", total: Number(r.revenue || 0), vat: Number(r.vat || 0), count: Number(r.txns || 0), paid: Number(r.paid_count || 0), credit: Number(r.credit_count || 0) }));
     branchComparison = `<div class="dash-section"><div class="dash-section-header"><h2 class="dash-section-title">Store/Branch Comparison (YTD)</h2></div><div class="card"><div class="table-wrap"><table><thead><tr><th>Branch</th><th>Sales</th><th>Txns</th><th>VAT</th><th>Paid</th><th>Credit</th></tr></thead><tbody>${rows.map(r => `<tr><td><b>${escapeHtml(r.name)}</b></td><td>${fmtMoney(r.total, baseCurrency)}</td><td>${r.count}</td><td>${fmtMoney(r.vat, baseCurrency)}</td><td><span class="badge badge-green">${r.paid}</span></td><td><span class="badge badge-yellow">${r.credit}</span></td></tr>`).join("")}</tbody></table></div></div></div>`;
   }
 
@@ -529,15 +542,15 @@ export async function renderDashboard(root) {
           <div class="kpi-group-title">Orders &amp; Sales</div>
           <div class="kpi-group kpi-group--orders">
             <div class="kpi-main-card" data-kpi="orders">
-              <div class="kpi-top-row"><span class="kpi-emoji">🛒</span>${trendBadge(trendPct(allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)).length, prevOrders))}</div>
+              <div class="kpi-top-row"><span class="kpi-emoji">🛒</span>${trendBadge(trendPct(txnCount90, prevOrders))}</div>
               <div class="kpi-label">Orders</div>
-              <div class="kpi-value">${allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)).length}</div>
-              <div class="kpi-sub">+${todaySales.length} today</div>
+              <div class="kpi-value">${txnCount90}</div>
+              <div class="kpi-sub">+${todayTxnCount} today</div>
             </div>
             <div class="kpi-main-card" data-kpi="avg-order">
-              <div class="kpi-top-row"><span class="kpi-emoji">🧾</span>${trendBadge(trendPct(totalRevenue90 / Math.max(allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)).length, 1), prevOrders > 0 ? prevRevenue / prevOrders : 0))}</div>
+              <div class="kpi-top-row"><span class="kpi-emoji">🧾</span>${trendBadge(trendPct(totalRevenue90 / Math.max(txnCount90, 1), prevOrders > 0 ? prevRevenue / prevOrders : 0))}</div>
               <div class="kpi-label">Avg Order</div>
-              <div class="kpi-value">${fmtMoney(allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)).length > 0 ? Math.round(totalRevenue90 / allSales.filter(s => new Date(s.created_at) >= new Date(Date.now() - 90 * dayMs)).length) : 0, baseCurrency)}</div>
+              <div class="kpi-value">${fmtMoney(txnCount90 > 0 ? Math.round(totalRevenue90 / txnCount90) : 0, baseCurrency)}</div>
               <div class="kpi-sub">per transaction</div>
             </div>
             <div class="kpi-main-card" data-kpi="customers">
@@ -569,7 +582,7 @@ export async function renderDashboard(root) {
               <div class="kpi-top-row"><span class="kpi-emoji">↩</span>${trendBadge(trendPct(totalReturns90, prevReturns))}</div>
               <div class="kpi-label">Returns</div>
               <div class="kpi-value">${fmtMoney(totalReturns90, baseCurrency)}</div>
-              <div class="kpi-sub">${allReturns.filter(r => (r.status === "completed" || r.status === "approved") && new Date(r.created_at) >= new Date(Date.now() - 90 * dayMs)).length} orders</div>
+              <div class="kpi-sub">${returnsTxnCount90} orders</div>
             </div>
             <div class="kpi-main-card" data-kpi="receivables">
               <div class="kpi-top-row"><span class="kpi-emoji">⌛</span>${outstandingBalance > 0 ? `<span class="kpi-badge kpi-down">Active</span>` : `<span class="kpi-badge kpi-up">Clear</span>`}</div>

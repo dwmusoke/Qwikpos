@@ -78,4 +78,6 @@ same result, nothing tracks what has been applied.
 | *(new)* tenant isolation: stock_movements RLS + RPC guards + indexes | `20260102080000_v19_tenant_isolation_rpc_guards_indexes.sql` |
 | *(new)* idempotent offline sales (`sales.client_sale_id`) | `20260102090000_v20_sale_client_id.sql` |
 | *(new)* returns: phantom column + invoice_type check + atomic restock RPC | `20260102100000_v21_returns_atomic_restock.sql` |
+| *(new)* phantom columns (primary_phone, receipt_color) + audit UA param | `20260102110000_v22_phantom_columns_audit_ua.sql` |
+| *(new)* server-side sales/tax aggregation RPCs | `20260102120000_v23_server_aggregates.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |
