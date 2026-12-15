@@ -19,18 +19,37 @@
 --    across views) passes p_user_agent, which the function never
 --    accepted, so every audit insert failed at PostgREST signature
 --    resolution. The audit_logs.user_agent column exists (v6) — the
---    function just never wired it. Recreating the function with the
---    parameter (default NULL, appended before p_metadata) and the
---    column in the INSERT. Body otherwise verbatim from v6.
+--    function just never wired it. The function is DROPPED and
+--    recreated with the parameter (CREATE OR REPLACE cannot change a
+--    function's argument list; an earlier version of this migration
+--    tried REPLACE and errored). Body otherwise verbatim from v6,
+--    plus user_agent in the INSERT.
+--
+-- Safe to re-run: alters are IF NOT EXISTS, backfill is guarded,
+-- drops are IF EXISTS.
 -- =====================================================================
 
 alter table businesses add column if not exists primary_phone text;
-update businesses set primary_phone = phone
- where primary_phone is null and phone is not null;
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'businesses' and column_name = 'phone'
+  ) then
+    update businesses set primary_phone = phone
+     where primary_phone is null and phone is not null;
+  end if;
+end $$;
 
 alter table businesses add column if not exists receipt_color text;
 
-create or replace function insert_audit_log(
+-- Old 13-arg signature (v6), then this migration's 14-arg signature
+-- (so re-running after a partial/earlier attempt is also clean):
+drop function if exists insert_audit_log(uuid, uuid, uuid, text, text, text, text, uuid, text, jsonb, jsonb, text, jsonb);
+drop function if exists insert_audit_log(uuid, uuid, uuid, text, text, text, text, uuid, text, jsonb, jsonb, text, text, jsonb);
+
+create function insert_audit_log(
   p_business_id UUID,
   p_branch_id UUID,
   p_user_id UUID,

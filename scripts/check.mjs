@@ -345,7 +345,7 @@ const schemaCols = new Map();
   const skipWords = /^(primary|foreign|unique|check|constraint|like|exclude)$/i;
   for (const f of migrations) {
     const sql = read(path.join("supabase", "migrations", f));
-    for (const m of sql.matchAll(/create or replace function\s+([\w]+)\s*\(/gi)) {
+    for (const m of sql.matchAll(/create (?:or replace )?function\s+([\w]+)\s*\(/gi)) {
       const open = sql.indexOf("(", m.index);
       const close = matchingParen(sql, open);
       if (close < 0) continue;

@@ -1529,6 +1529,7 @@ async function renderActiveSessions(el) {
           </tr></thead>
           <tbody>
             ${sessions.length
+              ? sessions
               .map(
                 (s) => {
                   const loggedIn = s.logged_in_at ? fmtDate(s.logged_in_at) : "—";
@@ -1559,8 +1560,8 @@ async function renderActiveSessions(el) {
               </tr>
             `;
                 })
-              .join("") ||
-              '<tr><td colspan="9"><div class="empty-state">No active sessions</div></td></tr>'
+              .join("")
+              : '<tr><td colspan="9"><div class="empty-state">No active sessions</div></td></tr>'
             }
           </tbody>
         </table>
