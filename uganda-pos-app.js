@@ -36,14 +36,11 @@ import {
   bizAllowsRoute,
   applyBusinessModelNav,
 } from "./uganda-pos-core.js";
-import { renderNotifications } from "./uganda-pos-view-notifications.js";
-import { renderAuditLogs } from "./uganda-pos-view-audit.js";
-import { renderNotificationsCenter } from "./uganda-pos-view-notifications-center.js";
-import { renderLeads } from "./uganda-pos-view-leads.js";
-import { renderDeliveries } from "./uganda-pos-view-deliveries.js";
-import { renderHRM } from "./uganda-pos-view-hrm.js";
-import { renderTemplateSettings } from "./uganda-pos-view-templates.js";
-import { renderBackupRestore } from "./uganda-pos-view-backup.js";
+// View modules are lazy-loaded per route (see ROUTES below) — importing
+// all 30+ views up-front made every device (incl. low-end Android)
+// parse ~1.3MB of JS before first paint. Eager keepers: core (shell),
+// i18n (topbar), signup (pre-auth), onboarding (create-business flow).
+// POS also loads eagerly via core's re-exports (offline flush needs it).
 import { BUSINESS_TYPES, seedDefaultsForType } from "./uganda-pos-view-onboarding.js";
 import {
   getLang,
@@ -52,28 +49,6 @@ import {
   translatePage,
   t,
 } from "./uganda-pos-i18n.js";
-import { renderDashboard } from "./uganda-pos-view-dashboard.js";
-import { renderPOS } from "./uganda-pos-view-pos.js";
-import { renderQuotations } from "./uganda-pos-view-quotations.js";
-import { renderProductsModule } from "./uganda-pos-view-products.js";
-import { renderInventory } from "./uganda-pos-view-inventory.js";
-import { renderSalesModule } from "./uganda-pos-view-sales.js";
-import { renderPurchasesModule } from "./uganda-pos-view-purchases.js";
-import { renderCustomers } from "./uganda-pos-view-customers.js";
-import { renderSuppliers } from "./uganda-pos-view-suppliers.js";
-import { renderEfris } from "./uganda-pos-view-efris.js";
-import { renderReports } from "./uganda-pos-view-reports.js";
-import { renderAccounting } from "./uganda-pos-view-accounting.js";
-import { renderBI } from "./uganda-pos-view-bi.js";
-import { renderSettings } from "./uganda-pos-view-settings.js";
-import { renderChat } from "./uganda-pos-view-chat.js";
-import { renderAdmin } from "./uganda-pos-view-admin.js";
-import { renderBilling } from "./uganda-pos-view-billing.js";
-import { renderCoupons } from "./uganda-pos-view-coupons.js";
-import { renderOrders } from "./uganda-pos-view-orders.js";
-import { renderProfile } from "./uganda-pos-view-profile.js";
-import { renderSandboxDocs } from "./uganda-pos-view-sandbox-docs.js";
-import { renderSandboxAdmin } from "./uganda-pos-view-sandbox-admin.js";
 import {
   initSignupScreen,
   finishPendingSignupIfAny,
@@ -108,51 +83,59 @@ function friendlyAuthError(error) {
 // Routes — `feature` gates on the current plan (see uganda-pos-core.js
 // hasFeature); routes with no `feature` just need an active subscription.
 // ---------------------------------------------------------------------
+// Lazy route loaders: each view module downloads/parses only on first
+// visit (then the SW runtime cache keeps it for offline use). This keeps
+// low-end devices from parsing ~1.3MB of rarely-used views at boot.
+const lazyRoute = (path, fnName) => async (root) => {
+  const mod = await import(path);
+  return mod[fnName](root);
+};
+
 const ROUTES = {
-  dashboard: { title: "Dashboard", render: renderDashboard },
-  pos: { title: "Sell (POS)", render: renderPOS },
-  quotations: { title: "Quotations", render: renderQuotations },
-  products: { title: "Products", render: renderProductsModule },
-  inventory: { title: "Inventory", render: renderInventory },
-  sales: { title: "Sales", render: renderSalesModule },
-  purchases: { title: "Purchases", render: renderPurchasesModule },
-  customers: { title: "Customers", render: renderCustomers },
-  suppliers: { title: "Suppliers", render: renderSuppliers },
-  efris: { title: "EFRIS", render: renderEfris, feature: "efris" },
+  dashboard: { title: "Dashboard", render: lazyRoute("./uganda-pos-view-dashboard.js", "renderDashboard") },
+  pos: { title: "Sell (POS)", render: lazyRoute("./uganda-pos-view-pos.js", "renderPOS") },
+  quotations: { title: "Quotations", render: lazyRoute("./uganda-pos-view-quotations.js", "renderQuotations") },
+  products: { title: "Products", render: lazyRoute("./uganda-pos-view-products.js", "renderProductsModule") },
+  inventory: { title: "Inventory", render: lazyRoute("./uganda-pos-view-inventory.js", "renderInventory") },
+  sales: { title: "Sales", render: lazyRoute("./uganda-pos-view-sales.js", "renderSalesModule") },
+  purchases: { title: "Purchases", render: lazyRoute("./uganda-pos-view-purchases.js", "renderPurchasesModule") },
+  customers: { title: "Customers", render: lazyRoute("./uganda-pos-view-customers.js", "renderCustomers") },
+  suppliers: { title: "Suppliers", render: lazyRoute("./uganda-pos-view-suppliers.js", "renderSuppliers") },
+  efris: { title: "EFRIS", render: lazyRoute("./uganda-pos-view-efris.js", "renderEfris"), feature: "efris" },
   reports: {
     title: "Reports",
-    render: renderReports,
+    render: lazyRoute("./uganda-pos-view-reports.js", "renderReports"),
     feature: "reports_export",
   },
   accounting: {
     title: "Accounting",
-    render: renderAccounting,
+    render: lazyRoute("./uganda-pos-view-accounting.js", "renderAccounting"),
     feature: "accounting",
   },
-  bi: { title: "Business Intelligence", render: renderBI },
-  settings: { title: "Settings", render: renderSettings },
-  chat: { title: "Team Chat", render: renderChat },
-  notifications: { title: "Notifications", render: renderNotifications },
-  audit: { title: "Audit Logs", render: renderAuditLogs },
+  bi: { title: "Business Intelligence", render: lazyRoute("./uganda-pos-view-bi.js", "renderBI") },
+  settings: { title: "Settings", render: lazyRoute("./uganda-pos-view-settings.js", "renderSettings") },
+  chat: { title: "Team Chat", render: lazyRoute("./uganda-pos-view-chat.js", "renderChat") },
+  notifications: { title: "Notifications", render: lazyRoute("./uganda-pos-view-notifications.js", "renderNotifications") },
+  audit: { title: "Audit Logs", render: lazyRoute("./uganda-pos-view-audit.js", "renderAuditLogs") },
   notifications_center: {
     title: "Notifications Center",
-    render: renderNotificationsCenter,
+    render: lazyRoute("./uganda-pos-view-notifications-center.js", "renderNotificationsCenter"),
   },
-  leads: { title: "Lead Management", render: renderLeads },
-  deliveries: { title: "Deliveries", render: renderDeliveries },
-  hrm: { title: "HRM", render: renderHRM },
-  templates: { title: "Document Templates", render: renderTemplateSettings },
-  backup: { title: "Backup & Restore", render: renderBackupRestore },
-  coupons: { title: "Coupons & Gift Cards", render: renderCoupons },
-  orders: { title: "Orders", render: renderOrders },
-  profile: { title: "My Profile", render: renderProfile },
+  leads: { title: "Lead Management", render: lazyRoute("./uganda-pos-view-leads.js", "renderLeads") },
+  deliveries: { title: "Deliveries", render: lazyRoute("./uganda-pos-view-deliveries.js", "renderDeliveries") },
+  hrm: { title: "HRM", render: lazyRoute("./uganda-pos-view-hrm.js", "renderHRM") },
+  templates: { title: "Document Templates", render: lazyRoute("./uganda-pos-view-templates.js", "renderTemplateSettings") },
+  backup: { title: "Backup & Restore", render: lazyRoute("./uganda-pos-view-backup.js", "renderBackupRestore") },
+  coupons: { title: "Coupons & Gift Cards", render: lazyRoute("./uganda-pos-view-coupons.js", "renderCoupons") },
+  orders: { title: "Orders", render: lazyRoute("./uganda-pos-view-orders.js", "renderOrders") },
+  profile: { title: "My Profile", render: lazyRoute("./uganda-pos-view-profile.js", "renderProfile") },
   billing: {
     title: "Billing",
-    render: (root) => renderBilling(root, { paywall: false }),
+    render: async (root) => (await import("./uganda-pos-view-billing.js")).renderBilling(root, { paywall: false }),
   },
-  "sandbox-docs": { title: "Sandbox API Docs", render: renderSandboxDocs },
-  "sandbox-admin": { title: "Sandbox API Admin", render: renderSandboxAdmin, superadminOnly: true },
-  admin: { title: "Platform Admin", render: renderAdmin, superadminOnly: true },
+  "sandbox-docs": { title: "Sandbox API Docs", render: lazyRoute("./uganda-pos-view-sandbox-docs.js", "renderSandboxDocs") },
+  "sandbox-admin": { title: "Sandbox API Admin", render: lazyRoute("./uganda-pos-view-sandbox-admin.js", "renderSandboxAdmin"), superadminOnly: true },
+  admin: { title: "Platform Admin", render: lazyRoute("./uganda-pos-view-admin.js", "renderAdmin"), superadminOnly: true },
 };
 
 async function navigateTo(route) {
@@ -216,7 +199,7 @@ async function navigateTo(route) {
       return;
     }
     if (route === "billing" && !STATE.isSuperadmin && !isSubscriptionActive()) {
-      await renderBilling(root, { paywall: true });
+      await (await import("./uganda-pos-view-billing.js")).renderBilling(root, { paywall: true });
     } else {
       await ROUTES[route].render(root);
     }

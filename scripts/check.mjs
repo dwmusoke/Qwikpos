@@ -2,7 +2,7 @@
 //
 // Guards the invariants that have actually broken before:
 //   * JS syntax (node --check on every root module + service worker)
-//   * Service-worker precache covers every app JS file and every entry exists
+//   * Service-worker precache covers the core shell; lazy routes resolve
 //   * Supabase URL + anon key defined ONLY in uganda-pos-core.js
 //     (sandbox.html used to duplicate them and drift)
 //   * No duplicate edge-function copies at the repo root
@@ -126,20 +126,40 @@ try {
 } catch { /* sandbox read errors surface in section 1 */ }
 ok(linkFailures.length === 0, "All named imports resolve to real exports", linkFailures.join("; "));
 
-// 2. Service worker precache completeness
+// 2. Service worker precache: core shell only (route views are lazy-loaded
+//    and runtime-cached on first visit — see app.js ROUTES + SW header).
 const sw = read("uganda-pos-sw.js");
 const shellEntries = [...sw.matchAll(/"\.\/([^"]+)"/g)].map((m) => m[1]);
 const missingOnDisk = shellEntries.filter((e) => e !== "" && !exists(e));
 ok(missingOnDisk.length === 0, "SW precache entries exist on disk", missingOnDisk.join(", "));
-// Sandbox views are loaded by the standalone sandbox.html, not the app SW.
-const SW_EXCLUDE = new Set(["uganda-pos-view-sandbox-admin.js", "uganda-pos-view-sandbox-docs.js"]);
-const notPrecached = jsFiles.filter(
-  (f) =>
-    f !== "uganda-pos-sw.js" &&
-    !SW_EXCLUDE.has(f) &&
-    !shellEntries.includes(f),
-);
-ok(notPrecached.length === 0, "SW precache covers all app JS", notPrecached.join(", "));
+const SW_REQUIRED = [
+  "index.html", "app.html", "uganda-pos-styles.css", "uganda-pos-core.js",
+  "uganda-pos-app.js", "uganda-pos-i18n.js", "uganda-pos-view-signup.js",
+  "uganda-pos-view-onboarding.js", "uganda-pos-view-dashboard.js",
+  "uganda-pos-view-pos.js", "uganda-pos-manifest.json", "uganda-pos-icon.svg",
+];
+const notPrecached = SW_REQUIRED.filter((f) => !shellEntries.includes(f));
+ok(notPrecached.length === 0, "SW precaches core shell (lazy views cache on first visit)", notPrecached.join(", "));
+
+// 2b. Lazy route loaders resolve: lazyRoute(path, fn) targets exist and
+//     export the named render function (the link check in 1b only sees
+//     static imports; dynamic paths need this explicit check).
+const lazyProblems = [];
+{
+  const appSrc = read("uganda-pos-app.js");
+  for (const m of appSrc.matchAll(/lazyRoute\(\s*["']([^"']+)["']\s*,\s*["'](\w+)["']\)/g)) {
+    const target = path.basename(m[1]);
+    if (!exists(target)) {
+      lazyProblems.push(`lazyRoute target missing: ${m[1]}`);
+      continue;
+    }
+    if (!exportsOf(target).has(m[2])) lazyProblems.push(`${target} does not export ${m[2]}`);
+  }
+  for (const m of appSrc.matchAll(/import\(\s*["'](\.\/[^"']+)["']\)/g)) {
+    if (!exists(path.basename(m[1]))) lazyProblems.push(`dynamic import missing: ${m[1]}`);
+  }
+}
+ok(lazyProblems.length === 0, "Lazy route imports resolve (path + export)", lazyProblems.join("; "));
 
 // 3. Single Supabase config source
 const configFiles = [...rootFiles(/\.(js|html)$/), "sandbox.html"].filter((f, i, a) => a.indexOf(f) === i);

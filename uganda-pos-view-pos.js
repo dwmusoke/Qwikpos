@@ -33,6 +33,8 @@ let posDiscountInput = 0;
 let posSearchTerm = "";
 let posActiveCategory = "all";
 let posActiveBrand = "all";
+let posGridExpanded = false;
+let posGridFilterKey = "";
 let posMode = "sale"; // 'sale' | 'quotation'
 let posBranchId = null; // null = default branch
 let posDelivery = false;
@@ -354,6 +356,16 @@ function renderProductGrid() {
     );
   }
 
+  // Cap initial DOM size on large catalogs (low-end devices): render the
+  // first 120 matches, expand on demand. Reset when filters change.
+  const filterKey = `${posActiveCategory}|${posActiveBrand}|${posSearchTerm}`;
+  if (filterKey !== posGridFilterKey) {
+    posGridFilterKey = filterKey;
+    posGridExpanded = false;
+  }
+  const GRID_CAP = 120;
+  const capped = posGridExpanded ? list : list.slice(0, GRID_CAP);
+
   if (!list.length) {
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><div class="big-icon">🔍</div>No products found. Add products in Inventory.</div>`;
     return;
@@ -371,7 +383,7 @@ function renderProductGrid() {
     });
   }
 
-  grid.innerHTML = list
+  grid.innerHTML = capped
     .map((p) => {
       const stock = stockFor(p.id);
       const low = stock <= Number(p.reorder_level || 0);
@@ -395,11 +407,18 @@ function renderProductGrid() {
         <div class="pstock ${low ? "low" : ""}">${stock} ${escapeHtml(p.unit || "pc")} ${hasExpiry ? expiryBadge : ""}</div>
       </button>`;
     })
-    .join("");
+    .join("") +
+    (list.length > GRID_CAP && !posGridExpanded
+      ? `<button class="btn btn-secondary" id="pos-grid-show-all" style="grid-column:1/-1;">Show all ${list.length} products</button>`
+      : "");
 
   qsa(".product-card", grid).forEach((card) =>
     card.addEventListener("click", () => openQtyPicker(card.dataset.id)),
   );
+  $("pos-grid-show-all")?.addEventListener("click", () => {
+    posGridExpanded = true;
+    renderProductGrid();
+  });
 }
 
 function categoryIcon(categoryId) {

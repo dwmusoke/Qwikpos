@@ -34,6 +34,12 @@
 // server-to-server with no user session — the x-cron-secret header is what
 // stops randoms from triggering it if they find the URL.
 //
+// CHUNKING: each invocation processes 100 opted-in businesses (ordered by
+// id, ?offset= in the JSON body; pg_cron posts {} = offset 0) and, if a
+// full page was fetched, self-chains the next page with a fresh invocation
+// — so the run completes over successive invocations at any tenant count
+// instead of one invocation timing out.
+//
 // WHATSAPP: businesses with daily_summary_channel = 'whatsapp' are sent
 // via sendWhatsapp() below. Configure either per-business (Settings ->
 // WhatsApp Business API, provider africastalking, enabled, key + sender
@@ -96,10 +102,22 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { data: businesses } = await admin
+    // Chunked processing: one invocation handles BATCH_SIZE businesses
+    // (ordered by id, ?offset= in the JSON body) and self-chains the
+    // next page, so tens of thousands of opted-in tenants finish over
+    // successive invocations instead of one invocation timing out.
+    // The pg_cron schedule in the header still just posts {} (offset 0).
+    const cronBody: any = await req.json().catch(() => ({}));
+    const BATCH_SIZE = 100;
+    const offset = Number(cronBody?.offset) || 0;
+
+    const { data: businesses, error: bizErr } = await admin
       .from("businesses")
       .select("*")
-      .eq("daily_summary_enabled", true);
+      .eq("daily_summary_enabled", true)
+      .order("id", { ascending: true })
+      .range(offset, offset + BATCH_SIZE - 1);
+    if (bizErr) throw bizErr;
     const results: unknown[] = [];
 
     for (const business of businesses || []) {
@@ -124,7 +142,28 @@ Deno.serve(async (req) => {
       });
     }
 
-    return json({ success: true, processed: results.length, results });
+    const fetched = (businesses || []).length;
+    let nextOffset: number | null = null;
+    if (fetched === BATCH_SIZE) {
+      nextOffset = offset + BATCH_SIZE;
+      try {
+        await fetch(`${SUPABASE_URL}/functions/v1/daily-summary`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+            "x-cron-secret": CRON_SECRET,
+          },
+          body: JSON.stringify({ offset: nextOffset }),
+        });
+      } catch (chainErr) {
+        console.error("daily-summary self-chain failed:", chainErr);
+        nextOffset = null;
+      }
+    }
+
+    return json({ success: true, processed: results.length, offset, nextOffset, results });
   } catch (err) {
     console.error(err);
     return json({ success: false, error: String(err) }, 500);
