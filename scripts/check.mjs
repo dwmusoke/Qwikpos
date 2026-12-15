@@ -417,5 +417,14 @@ for (const f of jsFiles) {
 }
 ok(colProblems.length === 0, "Insert/update columns exist in schema", colProblems.join("; "));
 
+// 12. Reports KPI cards use the .kpi-content wrapper (direct label/value
+//     children lay out as a flex row — the broken layout this guards).
+const reportsSrc = read("uganda-pos-view-reports.js");
+ok(
+  !/<div class="kpi-card"><div class="label">/.test(reportsSrc) &&
+    /<div class="kpi-card"><div class="kpi-content">/.test(reportsSrc),
+  "Reports KPI cards use .kpi-content wrapper",
+);
+
 console.log(failures.length === 0 ? "\nAll checks passed." : `\n${failures.length} check(s) FAILED.`);
 process.exit(failures.length === 0 ? 0 : 1);

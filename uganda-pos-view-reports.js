@@ -124,8 +124,8 @@ function deltaHtml(current, previous, invertGood = false) {
   const pct = ((current - previous) / previous) * 100;
   const good = invertGood ? pct < 0 : pct > 0;
   const arrow = pct > 0 ? "▲" : pct < 0 ? "▼" : "■";
-  const color = pct === 0 ? "" : good ? "var(--success)" : "var(--danger)";
-  return `<div class="delta" style="${color ? `color:${color};` : ""}">${arrow} ${Math.abs(pct).toFixed(1)}% vs prev period</div>`;
+  const cls = pct === 0 ? "" : good ? " up" : " down";
+  return `<div class="delta${cls}">${arrow} ${Math.abs(pct).toFixed(1)}% vs prev period</div>`;
 }
 
 function trendBarsHtml(dayTotals, formatVal) {
@@ -319,12 +319,12 @@ async function renderSalesTab(output, range) {
 
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="label">Total Sales</div><div class="value">${fmtMoney(totalSales)}</div>${deltaHtml(totalSales, prevTotal)}<div class="delta">${lastSales.length} transactions</div></div>
-        <div class="kpi-card"><div class="label">Net Sales (excl. VAT)</div><div class="value">${fmtMoney(netSales)}</div></div>
-        <div class="kpi-card"><div class="label">VAT Collected</div><div class="value">${fmtMoney(totalVat)}</div></div>
-        <div class="kpi-card"><div class="label">Discounts Given</div><div class="value">${fmtMoney(totalDiscount)}</div></div>
-        <div class="kpi-card"><div class="label">Avg. Sale Value</div><div class="value">${fmtMoney(lastSales.length ? totalSales / lastSales.length : 0)}</div></div>
-        <div class="kpi-card"><div class="label">Items Sold</div><div class="value">${itemsSold.toLocaleString()}</div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Total Sales</div><div class="value">${fmtMoney(totalSales)}</div>${deltaHtml(totalSales, prevTotal)}<div class="delta">${lastSales.length} transactions</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Net Sales (excl. VAT)</div><div class="value">${fmtMoney(netSales)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">VAT Collected</div><div class="value">${fmtMoney(totalVat)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Discounts Given</div><div class="value">${fmtMoney(totalDiscount)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Avg. Sale Value</div><div class="value">${fmtMoney(lastSales.length ? totalSales / lastSales.length : 0)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Items Sold</div><div class="value">${itemsSold.toLocaleString()}</div></div></div>
       </div>
       <div class="card">
         <div class="card-title">Daily Sales</div>
@@ -509,11 +509,11 @@ async function renderPurchasesTab(output, range) {
 
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="label">Total Purchases</div><div class="value">${fmtMoney(totalPurchases)}</div>${deltaHtml(totalPurchases, prevTotalPurchases)}<div class="delta">${lastPOs.length} purchase orders</div></div>
-        <div class="kpi-card"><div class="label">Avg. PO Value</div><div class="value">${fmtMoney(lastPOs.length ? totalPurchases / lastPOs.length : 0)}</div></div>
-        <div class="kpi-card"><div class="label">Items Ordered</div><div class="value">${totalItems.toLocaleString()}</div></div>
-        <div class="kpi-card"><div class="label">Received</div><div class="value">${receivedPOs.length}</div><div class="delta badge badge-green">completed · ${sharePct(receivedPOs.length, lastPOs.length)}</div></div>
-        <div class="kpi-card"><div class="label">Pending</div><div class="value">${pendingPOs.length}</div><div class="delta badge badge-yellow">awaiting delivery</div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Total Purchases</div><div class="value">${fmtMoney(totalPurchases)}</div>${deltaHtml(totalPurchases, prevTotalPurchases)}<div class="delta">${lastPOs.length} purchase orders</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Avg. PO Value</div><div class="value">${fmtMoney(lastPOs.length ? totalPurchases / lastPOs.length : 0)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Items Ordered</div><div class="value">${totalItems.toLocaleString()}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Received</div><div class="value">${receivedPOs.length}</div><div class="delta badge badge-green">completed · ${sharePct(receivedPOs.length, lastPOs.length)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Pending</div><div class="value">${pendingPOs.length}</div><div class="delta badge badge-yellow">awaiting delivery</div></div></div>
       </div>
       <div class="grid-2">
       <div class="card">
@@ -680,10 +680,10 @@ async function renderTaxTab(output, range) {
 
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="label">Output VAT (Sales)</div><div class="value">${fmtMoney(totalVatSales)}</div><div class="delta">collected from customers</div></div>
-        <div class="kpi-card"><div class="label">Net Sales (excl. VAT)</div><div class="value">${fmtMoney(totalNetSales)}</div></div>
-        <div class="kpi-card"><div class="label">Gross Sales (incl. VAT)</div><div class="value">${fmtMoney(totalGrossSales)}</div></div>
-        <div class="kpi-card"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div><div class="delta">memo — not netted</div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Output VAT (Sales)</div><div class="value">${fmtMoney(totalVatSales)}</div><div class="delta">collected from customers</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Net Sales (excl. VAT)</div><div class="value">${fmtMoney(totalNetSales)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Gross Sales (incl. VAT)</div><div class="value">${fmtMoney(totalGrossSales)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div><div class="delta">memo — not netted</div></div></div>
       </div>
       <div class="card">
         <div class="card-title">VAT by Tax Category</div>
@@ -803,9 +803,9 @@ async function renderExpensesTab(output, range) {
 
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div>${deltaHtml(totalExpenses, prevTotalExpenses, true)}<div class="delta">${lastExpenses.length} entries</div></div>
-        <div class="kpi-card"><div class="label">Avg. Expense</div><div class="value">${fmtMoney(avgExpense)}</div></div>
-        <div class="kpi-card"><div class="label">Top Category</div><div class="value">${topCat ? fmtMoney(topCat[1]) : "—"}</div><div class="delta">${topCat ? topCat[0] : "—"}</div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Total Expenses</div><div class="value">${fmtMoney(totalExpenses)}</div>${deltaHtml(totalExpenses, prevTotalExpenses, true)}<div class="delta">${lastExpenses.length} entries</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Avg. Expense</div><div class="value">${fmtMoney(avgExpense)}</div></div></div>
+        <div class="kpi-card"><div class="kpi-content"><div class="label">Top Category</div><div class="value">${topCat ? fmtMoney(topCat[1]) : "—"}</div><div class="delta">${topCat ? topCat[0] : "—"}</div></div></div>
       </div>
 
       <div class="card">

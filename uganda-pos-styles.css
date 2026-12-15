@@ -1131,7 +1131,7 @@ body.sidebar-expanded .main {
 /* ---------- 12. KPIs / METRIC CARDS ---------- */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
   gap: 10px;
   margin-bottom: var(--space-lg);
 }
@@ -1143,6 +1143,7 @@ body.sidebar-expanded .main {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  min-width: 0;
   box-shadow: var(--shadow);
   transition: box-shadow var(--dur-fast) var(--ease);
 }
@@ -1174,6 +1175,8 @@ body.sidebar-expanded .main {
   color: var(--text);
   margin-top: 1px;
   letter-spacing: -0.02em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
 }
 .kpi-content .delta {
   font-size: 10px;
@@ -1182,6 +1185,22 @@ body.sidebar-expanded .main {
 }
 .kpi-content .delta.up { color: var(--success); }
 .kpi-content .delta.down { color: var(--danger); }
+/* Direct-child variant: cards whose label/value/delta are direct children
+   (no .kpi-content wrapper) must stack vertically — without this the flex
+   row lays them side-by-side. Mirrors the .kpi-content typography above. */
+.kpi-card:has(> .label) { flex-direction: column; align-items: stretch; }
+.kpi-card > .label {
+  font-size: 10px; font-weight: 600; color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.kpi-card > .value {
+  font-size: 16px; font-weight: 700; color: var(--text);
+  margin-top: 1px; letter-spacing: -0.02em; line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.kpi-card > .delta { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+.kpi-card > .delta.up { color: var(--success); }
+.kpi-card > .delta.down { color: var(--danger); }
 
 /* ═══════════ EXECUTIVE KPI GROUPS (v2) ═══════════ */
 .kpi-groups { display: flex; flex-direction: column; gap: 18px; }
