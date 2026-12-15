@@ -201,9 +201,11 @@ async function renderSalesListTab(body) {
         paperSelect?.addEventListener("change", () => { thermalWidth = parseInt(paperSelect.value); });
         const thermalBtn = document.querySelector("[data-print-thermal]");
         thermalBtn?.addEventListener("click", () => {
-          const lines = (sale.sale_items || []).map((it) => ({ name: it.product_name, qty: it.quantity, unitPrice: it.unit_price, lineGross: it.line_total }));
+          // Pass the sale as fetched (sale_items in DB shape) — the receipt
+          // builders read product_name/quantity/unit_price/line_total via
+          // cartTotalsSnapshot; remapping fields here blanked the items.
           const thermalHtml = thermalReceiptHtml({
-            sale: { ...sale, sale_items: lines },
+            sale,
             business: STATE.business,
             docLabel: "RECEIPT",
             currencyCode: sale.currency_code || "UGX",
@@ -213,12 +215,9 @@ async function renderSalesListTab(body) {
         });
         const printBtn = document.querySelector("[data-print-receipt]");
         printBtn?.addEventListener("click", () => {
-          const lines = (sale.sale_items || []).map((it) => ({ name: it.product_name, qty: it.quantity, price: it.unit_price, total: it.line_total }));
-          const receipt = receiptHtml({
-            business: STATE.business, customer: sale.customer, saleNumber: sale.sale_number,
-            date: sale.created_at, items: lines, total: sale.grand_total_base,
-            payments: sale.payments,
-          });
+          // receiptHtml(sale, opts) — defined in view-pos, re-exported via
+          // core; reads STATE.business + sale.* directly.
+          const receipt = receiptHtml(sale, { docLabel: "RECEIPT" });
           printHtml(receipt, `Receipt ${sale.sale_number}`);
         });
         const csvBtn = document.querySelector("[data-download-csv]");

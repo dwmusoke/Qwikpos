@@ -13,8 +13,6 @@ import {
   closeModal,
   fmtDate,
   hasRole,
-  getActiveSessions,
-  endAllUserSessions,
 } from "./uganda-pos-core.js";
 import { renderSandboxAdmin } from "./uganda-pos-view-sandbox-admin.js";
 

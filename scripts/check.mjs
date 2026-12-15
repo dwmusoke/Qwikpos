@@ -67,6 +67,65 @@ try {
 }
 ok(syntaxFailures.length === 0, `JS module syntax (${jsFiles.length} files + sandbox)`, syntaxFailures.join("; "));
 
+// 1b. Import/export linking — every named import must resolve to a real
+// export of its target module. Browsers hard-fail at LINK time on a
+// missing export (syntax parsing alone can't see it — this shipped once
+// as endAllUserSessions/getActiveSessions/receiptHtml phantom imports).
+// Static approximation: follows `export {...} from "..."` re-exports.
+const parseExportList = (body) =>
+  body.split(",").map((s) => s.trim()).filter(Boolean).map((part) => {
+    const m = part.match(/^(\w+)(?:\s+as\s+(\w+))?$/);
+    return m ? { imported: m[1], exported: m[2] || m[1] } : null;
+  }).filter(Boolean);
+function exportsOf(file, seen = new Set()) {
+  // `seen` is a DFS stack (add before recursing, delete after): a global
+  // visited-set would make only the FIRST re-export line per target
+  // module resolve (core re-exports 5 names from view-pos on 5 lines).
+  if (seen.has(file)) return new Set();
+  seen.add(file);
+  const code = fs.readFileSync(path.join(ROOT, file), "utf8");
+  const names = new Set();
+  for (const m of code.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/export\s+(?:const|let|var|class)\s+(\w+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/export\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']/g)) {
+    const targetExports = exportsOf(path.basename(m[2]), seen);
+    for (const e of parseExportList(m[1])) if (targetExports.has(e.imported)) names.add(e.exported);
+  }
+  for (const m of code.matchAll(/export\s*\{([^}]+)\}(?!\s*from)/g)) {
+    for (const e of parseExportList(m[1])) names.add(e.exported);
+  }
+  if (/export\s+default\b/.test(code)) names.add("default");
+  seen.delete(file);
+  return names;
+}
+const linkFailures = [];
+function checkImportsIn(code, label) {
+  const check = (names, fromPath) => {
+    if (fromPath.startsWith("http")) return;
+    const target = path.basename(fromPath);
+    if (!exists(target)) {
+      linkFailures.push(`${label} -> missing file ${fromPath}`);
+      return;
+    }
+    const exps = exportsOf(target);
+    for (const n of names) if (!exps.has(n)) linkFailures.push(`${label} imports '${n}' from ${target}`);
+  };
+  for (const m of code.matchAll(/import\s+(?:(\w+)\s*,?\s*)?\{([^}]+)\}\s*from\s*["']([^"']+)["']/g)) {
+    const names = parseExportList(m[2]).map((e) => e.imported);
+    if (m[1]) names.push("default");
+    check(names, m[3]);
+  }
+  for (const m of code.matchAll(/(?:const|let|var)\s*\{([^}]+)\}\s*=\s*await\s+import\(["']([^"']+)["']\)/g)) {
+    check(m[1].split(",").map((s) => s.trim().split(":")[0].split("=")[0].trim()).filter(Boolean), m[2]);
+  }
+}
+for (const f of jsFiles) checkImportsIn(read(f), f);
+try {
+  const sb = read("sandbox.html").match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+  if (sb) checkImportsIn(sb, "sandbox.html");
+} catch { /* sandbox read errors surface in section 1 */ }
+ok(linkFailures.length === 0, "All named imports resolve to real exports", linkFailures.join("; "));
+
 // 2. Service worker precache completeness
 const sw = read("uganda-pos-sw.js");
 const shellEntries = [...sw.matchAll(/"\.\/([^"]+)"/g)].map((m) => m[1]);
