@@ -6,8 +6,6 @@
 // run once a day on a schedule (pg_cron), not to be called by end users.
 //
 // DEPLOY:
-//   mkdir -p supabase/functions/daily-summary
-//   cp uganda-pos-fn-daily-summary.ts supabase/functions/daily-summary/index.ts
 //   supabase functions deploy daily-summary --no-verify-jwt
 //   supabase secrets set AT_USERNAME=your_africastalking_username AT_API_KEY=your_africastalking_api_key CRON_SECRET=some-long-random-string
 //
@@ -36,18 +34,29 @@
 // server-to-server with no user session — the x-cron-secret header is what
 // stops randoms from triggering it if they find the URL.
 //
-// SWAPPING IN WHATSAPP: Twilio's WhatsApp API
-// (https://www.twilio.com/docs/whatsapp/api) or Africa's Talking's own
-// WhatsApp product both work the same way — POST the composed message to
-// their endpoint with your account credentials. Replace the `sendSms()`
-// call in the loop below with your own `sendWhatsapp()` for businesses
-// where daily_summary_channel = 'whatsapp'; buildMessage() doesn't need
-// to change either way.
+// WHATSAPP: businesses with daily_summary_channel = 'whatsapp' are sent
+// via sendWhatsapp() below. Configure either per-business (Settings ->
+// WhatsApp Business API, provider africastalking, enabled, key + sender
+// number on the business row) or platform-wide via secrets:
+//   WHATSAPP_PROVIDER=africastalking AT_WHATSAPP_NUMBER=+256...
+//   WHATSAPP_PROVIDER=twilio TWILIO_ACCOUNT_SID=... TWILIO_AUTH_TOKEN=...
+//     TWILIO_WHATSAPP_FROM=+1415... (or whatsapp:+1415...)
+//   WHATSAPP_PROVIDER=meta META_WHATSAPP_TOKEN=... META_PHONE_NUMBER_ID=...
+// Unconfigured WhatsApp fails soft per business ({success:false,note});
+// buildMessage() is channel-agnostic either way.
 // =====================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cron-only endpoint (no browser caller; x-cron-secret is the gate),
+// but still scope ACAO to the
+// configured app origins instead of "*".
+const ALLOWED_ORIGINS = [
+  Deno.env.get("APP_ORIGIN") || "",
+  Deno.env.get("APP_ORIGIN_2") || "",
+].filter(Boolean);
+
 const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Origin": ALLOWED_ORIGINS[0] || "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type, x-cron-secret",
@@ -57,6 +66,13 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const AT_USERNAME = Deno.env.get("AT_USERNAME") ?? "";
 const AT_API_KEY = Deno.env.get("AT_API_KEY") ?? "";
+const WHATSAPP_PROVIDER = (Deno.env.get("WHATSAPP_PROVIDER") ?? "").toLowerCase();
+const AT_WHATSAPP_NUMBER = Deno.env.get("AT_WHATSAPP_NUMBER") ?? "";
+const TWILIO_ACCOUNT_SID = Deno.env.get("TWILIO_ACCOUNT_SID") ?? "";
+const TWILIO_AUTH_TOKEN = Deno.env.get("TWILIO_AUTH_TOKEN") ?? "";
+const TWILIO_WHATSAPP_FROM = Deno.env.get("TWILIO_WHATSAPP_FROM") ?? "";
+const META_WHATSAPP_TOKEN = Deno.env.get("META_WHATSAPP_TOKEN") ?? "";
+const META_PHONE_NUMBER_ID = Deno.env.get("META_PHONE_NUMBER_ID") ?? "";
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 
 const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
@@ -97,10 +113,7 @@ Deno.serve(async (req) => {
 
       const sendResult =
         business.daily_summary_channel === "whatsapp"
-          ? {
-              success: false,
-              note: "WhatsApp channel selected but not wired up yet — see the comment block at the top of this file for how to add Twilio/Africa's Talking WhatsApp.",
-            }
+          ? await sendWhatsapp(business.daily_summary_phone, message, business)
           : await sendSms(business.daily_summary_phone, message);
 
       results.push({
@@ -239,6 +252,154 @@ async function sendSms(phone: string, message: string) {
     providerStatus: recipient?.status || "Unknown",
     cost: recipient?.cost,
     raw: ok ? undefined : data,
+  };
+}
+
+// ---------------------------------------------------------------------
+// WhatsApp sending (see header comment). Provider resolution — first
+// configured wins: (1) per-business Africa's Talking from
+// Settings -> WhatsApp Business API (username still from env), then
+// (2) env WHATSAPP_PROVIDER = africastalking | twilio | meta.
+// Per-business Twilio/Meta settings can't be honoured: Twilio also
+// needs the Account SID and Meta the phone_number_id, neither of which
+// the Settings UI stores — those two are env-configured only.
+// Unconfigured WhatsApp fails soft ({success:false, note}) per business.
+// ---------------------------------------------------------------------
+function normalizePhoneDigits(phone: string): string {
+  let d = String(phone || "").replace(/\D/g, "");
+  // Ugandan local format 0XXXXXXXXX -> 256XXXXXXXXX (app is UG-targeted;
+  // international numbers already starting with a country code pass through).
+  if (d.startsWith("0") && d.length === 10) d = "256" + d.slice(1);
+  return d;
+}
+
+async function sendWhatsappAfricastalk(
+  phone: string,
+  message: string,
+  opts: { username: string; apiKey: string; waNumber: string },
+) {
+  const digits = normalizePhoneDigits(phone);
+  if (digits.length < 9)
+    return { success: false, provider: "africastalking", note: "Phone number missing country code." };
+  try {
+    const res = await fetch("https://chat.africastalking.com/whatsapp/message/send", {
+      method: "POST",
+      headers: { apikey: opts.apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: opts.username,
+        waNumber: opts.waNumber,
+        phoneNumber: `+${digits}`,
+        body: { message },
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    const status = String(data?.status || "").toUpperCase();
+    return {
+      success: res.ok && (status === "SENT" || status === "DELIVERED"),
+      provider: "africastalking",
+      providerStatus: data?.status || `HTTP ${res.status}`,
+      messageId: data?.messageId,
+    };
+  } catch (e: any) {
+    return { success: false, provider: "africastalking", note: String(e?.message || e) };
+  }
+}
+
+async function sendWhatsapp(phone: string, message: string, business?: any) {
+  // 1. Per-business Africa's Talking (Settings -> WhatsApp Business API)
+  if (
+    business?.whatsapp_enabled &&
+    business?.whatsapp_provider === "africastalking" &&
+    business?.whatsapp_api_key &&
+    business?.whatsapp_number &&
+    AT_USERNAME
+  ) {
+    return sendWhatsappAfricastalk(phone, message, {
+      username: AT_USERNAME,
+      apiKey: business.whatsapp_api_key,
+      waNumber: business.whatsapp_number,
+    });
+  }
+
+  // 2. Env-configured provider
+  if (WHATSAPP_PROVIDER === "africastalking" && AT_USERNAME && AT_API_KEY && AT_WHATSAPP_NUMBER) {
+    return sendWhatsappAfricastalk(phone, message, {
+      username: AT_USERNAME,
+      apiKey: AT_API_KEY,
+      waNumber: AT_WHATSAPP_NUMBER,
+    });
+  }
+
+  if (WHATSAPP_PROVIDER === "twilio" && TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_WHATSAPP_FROM) {
+    const digits = normalizePhoneDigits(phone);
+    if (digits.length < 9)
+      return { success: false, provider: "twilio", note: "Phone number missing country code." };
+    try {
+      const basic = btoa(`${TWILIO_ACCOUNT_SID}:${TWILIO_AUTH_TOKEN}`);
+      const body = new URLSearchParams({
+        From: TWILIO_WHATSAPP_FROM.startsWith("whatsapp:") ? TWILIO_WHATSAPP_FROM : `whatsapp:${TWILIO_WHATSAPP_FROM}`,
+        To: `whatsapp:+${digits}`,
+        Body: message,
+      });
+      const res = await fetch(
+        `https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/Messages.json`,
+        {
+          method: "POST",
+          headers: { Authorization: `Basic ${basic}`, "Content-Type": "application/x-www-form-urlencoded" },
+          body: body.toString(),
+        },
+      );
+      const data = await res.json().catch(() => null);
+      return {
+        success: res.ok && !!data?.sid && !data?.error_code,
+        provider: "twilio",
+        providerStatus: data?.status || `HTTP ${res.status}`,
+        messageId: data?.sid,
+        note: data?.error_message || undefined,
+      };
+    } catch (e: any) {
+      return { success: false, provider: "twilio", note: String(e?.message || e) };
+    }
+  }
+
+  if (WHATSAPP_PROVIDER === "meta" && META_WHATSAPP_TOKEN && META_PHONE_NUMBER_ID) {
+    const digits = normalizePhoneDigits(phone);
+    if (digits.length < 9)
+      return { success: false, provider: "meta", note: "Phone number missing country code." };
+    try {
+      const res = await fetch(
+        `https://graph.facebook.com/v21.0/${META_PHONE_NUMBER_ID}/messages`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${META_WHATSAPP_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            messaging_product: "whatsapp",
+            recipient_type: "individual",
+            to: digits,
+            type: "text",
+            text: { preview_url: false, body: message },
+          }),
+        },
+      );
+      const data = await res.json().catch(() => null);
+      return {
+        success: res.ok && !!data?.messages?.[0]?.id,
+        provider: "meta",
+        providerStatus: data?.messages?.[0]?.status || (res.ok ? "sent" : `HTTP ${res.status}`),
+        messageId: data?.messages?.[0]?.id,
+        note: data?.error?.message || undefined,
+      };
+    } catch (e: any) {
+      return { success: false, provider: "meta", note: String(e?.message || e) };
+    }
+  }
+
+  return {
+    success: false,
+    note: "WhatsApp not configured. Set WHATSAPP_PROVIDER (africastalking|twilio|meta) + provider secrets on this function, or enable Africa's Talking WhatsApp per business in Settings.",
   };
 }
 

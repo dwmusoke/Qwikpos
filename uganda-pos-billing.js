@@ -7,7 +7,7 @@
 // it is never trusted on its own. Every payment is re-verified server
 // side by the verify-flutterwave-payment edge function (using your
 // secret key) before a subscription is activated. See that function's
-// header comment (uganda-pos-fn-verify-flutterwave-payment.ts) to deploy it.
+// header comment (supabase/functions/verify-flutterwave-payment/index.ts) to deploy it.
 // =====================================================================
 import { supabase, STATE, FLW_PUBLIC_KEY, toast } from './uganda-pos-core.js';
 
@@ -46,7 +46,7 @@ export async function payForPlan(plan, { onSuccess, onClose } = {}) {
 
   // Encodes business + plan into the reference so both the inline verify
   // call AND the async webhook can identify what was purchased without
-  // trusting anything else from the client. See uganda-pos-fn-*.ts.
+  // trusting anything else from the client. See supabase/functions/verify-flutterwave-payment/index.ts.
   const txRef = `SUB_${STATE.business.id}_${plan.code}_${Date.now()}`;
 
   const isValidEmail = (v) => typeof v === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);

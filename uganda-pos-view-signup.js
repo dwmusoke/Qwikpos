@@ -2,7 +2,7 @@
 // QWICKPOS — SELF-SERVE SIGNUP (plan picker + registration)
 //
 // Runs before the user is fully authenticated, so it talks to Supabase
-// as `anon`. `plans` is publicly readable (see uganda-pos-schema-billing.sql)
+// as `anon`. `plans` is publicly readable (see 20260101010000_billing.sql)
 // so pricing can be shown before anyone logs in.
 // =====================================================================
 import { supabase, $, qsa, escapeHtml, toast, STATE } from "./uganda-pos-core.js";

@@ -66,7 +66,7 @@ export async function renderAuditLogs(root) {
     .limit(500);
 
   if (error) {
-    root.innerHTML = `<div class="empty-state">Failed to load audit logs. The audit_logs table may not exist yet — run uganda-pos-schema-v6.sql in Supabase.</div>`;
+    root.innerHTML = `<div class="empty-state">Failed to load audit logs. The audit_logs table may not exist yet — run 20260101070000_v6.sql in Supabase.</div>`;
     return;
   }
 

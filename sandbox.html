@@ -391,8 +391,9 @@
     <!-- ===================== SCRIPT ===================== -->
     <script type="module">
       // ─── Config ───
-      const SUPABASE_URL = "https://ixntllvgntshbfocwuur.supabase.co";
-      const SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4bnRsbHZnbnRzaGJmb2N3dXVyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIwNDI1OTgsImV4cCI6MjA2NzYxODU5OH0.G7KNPE7bZ3KzEoMKlbxBqX-9LbCwG0Rq6t0mKQHnM0M";
+      // Shared config lives in uganda-pos-core.js -- single source of truth
+      // (this page previously duplicated the project URL + anon key here).
+      import { SUPABASE_URL, SUPABASE_ANON_KEY as SUPABASE_ANON } from "./uganda-pos-core.js";
       const FN_BASE = `${SUPABASE_URL}/functions/v1`;
 
       let session = JSON.parse(localStorage.getItem("sbx_session") || "null");

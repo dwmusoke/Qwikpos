@@ -131,7 +131,7 @@ export async function renderSettings(root) {
         <div class="field"><label>Channel</label>
           <select id="summary-channel">
             <option value="sms" ${STATE.business.daily_summary_channel !== 'whatsapp' ? 'selected' : ''}>SMS</option>
-            <option value="whatsapp" ${STATE.business.daily_summary_channel === 'whatsapp' ? 'selected' : ''}>WhatsApp (coming soon)</option>
+            <option value="whatsapp" ${STATE.business.daily_summary_channel === 'whatsapp' ? 'selected' : ''}>WhatsApp</option>
           </select>
         </div>
       </div>
@@ -713,7 +713,7 @@ export async function renderSettings(root) {
       logoProgress.style.display = "none";
       const msg = e.message || String(e);
       if (msg.includes("Bucket not found") || msg.includes("bucket")) {
-        toast("Run uganda-pos-schema-v8c.sql in Supabase SQL Editor to create storage buckets, then try again.", "error", 6000);
+        toast("Run 20260101110000_v8c.sql in Supabase SQL Editor to create storage buckets, then try again.", "error", 6000);
       } else {
         toast("Upload failed: " + msg, "error", 5000);
       }
@@ -1489,7 +1489,7 @@ export async function renderSettings(root) {
       });
     } catch (e) {
       console.error('Active sessions error:', e);
-      body.innerHTML = `<tr><td colspan="8"><div class="empty-state">Unable to load sessions — run uganda-pos-schema-v11-sessions.sql in Supabase.</div></td></tr>`;
+      body.innerHTML = `<tr><td colspan="8"><div class="empty-state">Unable to load sessions — run 20260102000000_v11_sessions.sql in Supabase.</div></td></tr>`;
     }
   }
 

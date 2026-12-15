@@ -197,9 +197,8 @@ function renderNotifList() {
       ${n.route ? `<button class="btn btn-sm btn-secondary" data-notif-action="${n.id}" data-notif-route="${n.route}">View</button>` : ""}
       ${!n.is_read ? `<div class="unread-dot"></div>` : ""}
     </div>
-  `,
-      },
-    )
+  `;
+      })
     .join("");
 
   el.querySelectorAll(".notif-full-item").forEach((item) => {

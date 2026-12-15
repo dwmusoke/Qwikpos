@@ -15,20 +15,38 @@
 // =====================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+const ALLOWED_ORIGINS = [
+  Deno.env.get("APP_ORIGIN") || "",
+  Deno.env.get("APP_ORIGIN_2") || "",
+  "http://localhost:3000",
+  "http://localhost:3001",
+].filter(Boolean);
+
+function getCorsHeaders(req?: Request): Record<string, string> {
+  const origin = req?.headers?.get("origin") || "";
+  const allowed = ALLOWED_ORIGINS.includes(origin)
+    ? origin
+    : ALLOWED_ORIGINS[0] || "*";
+  return {
+    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  };
+}
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const AI_API_KEY = Deno.env.get("AI_API_KEY") ?? "";
 const AI_PROVIDER = (Deno.env.get("AI_PROVIDER") ?? "none").toLowerCase();
 
 const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-function json(body: unknown, status = 200) {
+function json(
+  body: unknown,
+  status = 200,
+  corsHeaders: Record<string, string> = getCorsHeaders(),
+) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -111,34 +129,50 @@ function ruleBasedPriority(title: string, body: string, type: string): "high" | 
 /* ------------------------------------------------------------------ */
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
+  const jsonForReq = (body: unknown, status = 200) => json(body, status, corsHeaders);
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (req.method !== "POST") return jsonForReq({ error: "Method not allowed" }, 405);
+
+  // Require a logged-in user — without this, anyone holding the public
+  // anon key could burn the AI_API_KEY quota.
+  const authHeader = req.headers.get("Authorization") || "";
+  const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: authHeader } },
+  });
+  const {
+    data: { user },
+    error: authErr,
+  } = await userClient.auth.getUser();
+  if (authErr || !user) return jsonForReq({ error: "Not authenticated" }, 401);
 
   let body: any;
-  try { body = await req.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
+  try { body = await req.json(); } catch { return jsonForReq({ error: "Invalid JSON" }, 400); }
 
   const { action } = body;
+  if (Array.isArray(body.notifications))
+    body.notifications = body.notifications.slice(0, 200);
 
   /* ---------------------------------------------------------------- */
   if (action === "summarize") {
     const { notifications, period = "today" } = body;
-    if (!Array.isArray(notifications)) return json({ error: "notifications array required" }, 400);
+    if (!Array.isArray(notifications)) return jsonForReq({ error: "notifications array required" }, 400);
 
     try {
       const aiText = await callAI(
         `You are an assistant that summarizes business notifications. Given a list of notifications for a retail/POS business, write a short, friendly daily digest (2-4 sentences). Highlight what needs attention. Be concise. Use plain language.`,
         `Notifications (${period}):\n${notifications.map((n: any) => `- [${n.type}] ${n.title}: ${n.body || ""}`).join("\n")}\n\nWrite the digest:`,
       );
-      return json({ summary: aiText, source: "ai" });
+      return jsonForReq({ summary: aiText, source: "ai" });
     } catch (e) {
-      return json({ summary: ruleBasedSummary(notifications), source: "rule-based", note: String(e.message) });
+      return jsonForReq({ summary: ruleBasedSummary(notifications), source: "rule-based", note: String(e.message) });
     }
   }
 
   /* ---------------------------------------------------------------- */
   if (action === "generate_template") {
     const { description, channel = "email", name } = body;
-    if (!description) return json({ error: "description required" }, 400);
+    if (!description) return jsonForReq({ error: "description required" }, 400);
 
     try {
       const aiText = await callAI(
@@ -154,16 +188,16 @@ Deno.serve(async (req) => {
         else if (line.startsWith("Body:")) { inBody = true; bodyTpl = line.replace(/^Body:\s*/i, "").trim(); }
         else if (inBody) bodyTpl += "\n" + line;
       }
-      return json({ name: name || "AI Generated", channel, subject, body_template: bodyTpl || aiText, source: "ai" });
+      return jsonForReq({ name: name || "AI Generated", channel, subject, body_template: bodyTpl || aiText, source: "ai" });
     } catch (e) {
-      return json({ name: name || "AI Generated", channel, subject: "", body_template: description, source: "rule-based", note: String(e.message) });
+      return jsonForReq({ name: name || "AI Generated", channel, subject: "", body_template: description, source: "rule-based", note: String(e.message) });
     }
   }
 
   /* ---------------------------------------------------------------- */
   if (action === "smart_priority") {
     const { notifications } = body;
-    if (!Array.isArray(notifications)) return json({ error: "notifications array required" }, 400);
+    if (!Array.isArray(notifications)) return jsonForReq({ error: "notifications array required" }, 400);
 
     try {
       const aiText = await callAI(
@@ -177,15 +211,15 @@ Deno.serve(async (req) => {
         if (m) priorities = JSON.parse(m[0]);
       }
       if (!priorities.length) throw new Error("No priorities parsed");
-      return json({ priorities, source: "ai" });
+      return jsonForReq({ priorities, source: "ai" });
     } catch (e) {
       const priorities = notifications.map((n: any) => ({
         id: n.id,
         priority: ruleBasedPriority(n.title, n.body, n.type),
       }));
-      return json({ priorities, source: "rule-based", note: String(e.message) });
+      return jsonForReq({ priorities, source: "rule-based", note: String(e.message) });
     }
   }
 
-  return json({ error: "Unknown action" }, 400);
+  return jsonForReq({ error: "Unknown action" }, 400);
 });

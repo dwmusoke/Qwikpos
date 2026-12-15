@@ -13,7 +13,7 @@ export const SUPABASE_ANON_KEY =
 
 // Flutterwave PUBLIC key only (safe for the browser) — from Flutterwave
 // Dashboard > Settings > API. Never put your SECRET key here; it belongs
-// only in the edge functions' environment (see uganda-pos-fn-*.ts).
+// only in the edge functions' environment (see supabase/functions/).
 // TODO: Replace with your actual Flutterwave public key
 export const FLW_PUBLIC_KEY = "FLWPUBK-c674c3734489ef0493fc36474af983a1-X";
 
@@ -886,7 +886,7 @@ export async function refreshCoupons() {
     .eq("business_id", STATE.business.id)
     .eq("is_active", true);
   if (error && error.message?.includes("does not exist")) {
-    console.warn("coupons table not found — run uganda-pos-schema-v8d.sql");
+    console.warn("coupons table not found — run 20260101120000_v8d.sql");
     STATE.coupons = [];
     return;
   }

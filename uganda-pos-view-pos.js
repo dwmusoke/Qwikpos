@@ -1019,6 +1019,9 @@ async function finalizeSale(payments) {
     product_name: l.name,
     quantity: l.qty,
     unit_price: l.unitPrice,
+    // Snapshot cost at sale time for historical COGS (v18); the DB
+    // trigger backfills this if a client doesn't send it.
+    cost_price: Number(STATE.products.find((p) => p.id === l.productId)?.cost_price || 0),
     discount:
       Math.round((l.lineGross - l.netLine + Number.EPSILON) * 100) / 100,
     tax_category_code: l.taxCode,
@@ -1245,7 +1248,7 @@ export async function submitSaleToSupabase(payload) {
 // still snapshotted into sale_items (sale_type='quotation'), so the row
 // carries everything needed to later print it or convert it into a real
 // sale (see uganda-pos-view-quotations.js). The stock trigger already
-// no-ops for sale_type='quotation' (see uganda-pos-schema-v2.sql).
+// no-ops for sale_type='quotation' (see 20260101030000_v2.sql).
 // ---------------------------------------------------------------------
 async function saveQuotation() {
   const { lines, subtotal, totalDiscount, vatTotal, grandTotal } = cartTotals();
@@ -1258,6 +1261,9 @@ async function saveQuotation() {
     product_name: l.name,
     quantity: l.qty,
     unit_price: l.unitPrice,
+    // Snapshot cost at sale time for historical COGS (v18); the DB
+    // trigger backfills this if a client doesn't send it.
+    cost_price: Number(STATE.products.find((p) => p.id === l.productId)?.cost_price || 0),
     discount:
       Math.round((l.lineGross - l.netLine + Number.EPSILON) * 100) / 100,
     tax_category_code: l.taxCode,
@@ -1422,11 +1428,13 @@ function showOrderSuccess(sale) {
           btn.disabled = true;
           btn.textContent = "Sending…";
           try {
-            const { SUPABASE_URL, SUPABASE_ANON_KEY } = await import("./uganda-pos-core.js");
+            const { SUPABASE_URL, SUPABASE_ANON_KEY, supabase } = await import("./uganda-pos-core.js");
+            const { data: { session } } = await supabase.auth.getSession();
             const res = await fetch(`${SUPABASE_URL}/functions/v1/send-receipt`, {
               method: "POST",
               headers: {
-                Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+                Authorization: `Bearer ${session?.access_token || SUPABASE_ANON_KEY}`,
+                apikey: SUPABASE_ANON_KEY,
                 "Content-Type": "application/json",
               },
               body: JSON.stringify({ sale_id: sale.id, channel: "sms" }),
@@ -1499,14 +1507,16 @@ export function printableModal(sale, opts = {}) {
             btn.disabled = true;
             btn.textContent = "Sending…";
             try {
-              const { SUPABASE_URL, SUPABASE_ANON_KEY } =
+              const { SUPABASE_URL, SUPABASE_ANON_KEY, supabase } =
                 await import("./uganda-pos-core.js");
+              const { data: { session } } = await supabase.auth.getSession();
               const res = await fetch(
                 `${SUPABASE_URL}/functions/v1/send-receipt`,
                 {
                   method: "POST",
                   headers: {
-                    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+                    Authorization: `Bearer ${session?.access_token || SUPABASE_ANON_KEY}`,
+                    apikey: SUPABASE_ANON_KEY,
                     "Content-Type": "application/json",
                   },
                   body: JSON.stringify({ sale_id: sale.id, channel: "sms" }),

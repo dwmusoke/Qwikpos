@@ -8,8 +8,6 @@
 // directly from Inventory's "Register with EFRIS" button.
 //
 // DEPLOY:
-//   mkdir -p supabase/functions/efris-register-product
-//   cp uganda-pos-fn-efris-register-product.ts supabase/functions/efris-register-product/index.ts
 //   supabase functions deploy efris-register-product
 //
 // No extra secrets needed beyond the auto-provided SUPABASE_* ones — the

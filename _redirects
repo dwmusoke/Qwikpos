@@ -1,1 +1,13 @@
 /app  /app.html  200
+
+# Never serve key material from the publish root (defense in depth —
+# the .pem/.pfx files also live outside this folder now). "!" forces
+# the rule even if a matching file exists.
+/qwikpos.p8.pem  /index.html  404!
+/qwikpos.pfx  /index.html  404!
+/qwikpos.pubkey.pem  /index.html  404!
+/*.pem  /index.html  404!
+/*.pfx  /index.html  404!
+/*.p8  /index.html  404!
+/*.key  /index.html  404!
+/.ts-check/*  /index.html  404!

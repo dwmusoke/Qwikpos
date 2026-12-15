@@ -9,8 +9,6 @@
 // Delegates heavy S2S crypto to the existing efris-s2s function.
 //
 // DEPLOY:
-//   mkdir -p supabase/functions/efris-query-api
-//   cp uganda-pos-fn-efris-query-api.ts supabase/functions/efris-query-api/index.ts
 //   supabase functions deploy efris-query-api
 // =====================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";

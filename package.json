@@ -1,0 +1,14 @@
+{
+  "name": "qwickpos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Qwickpos — multi-vendor SaaS POS with EFRIS readiness and Flutterwave billing (static app + Supabase).",
+  "scripts": {
+    "test": "node scripts/check.mjs",
+    "check": "node scripts/check.mjs"
+  },
+  "dependencies": {
+    "docx": "^9.7.1",
+    "jsrsasign": "^11.1.3"
+  }
+}

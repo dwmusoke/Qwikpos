@@ -6,8 +6,6 @@
 // decrease-stock, transfer-stock) plus set-stock.
 //
 // DEPLOY:
-//   mkdir -p supabase/functions/efris-stock-api
-//   cp uganda-pos-fn-efris-stock-api.ts supabase/functions/efris-stock-api/index.ts
 //   supabase functions deploy efris-stock-api
 // =====================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";

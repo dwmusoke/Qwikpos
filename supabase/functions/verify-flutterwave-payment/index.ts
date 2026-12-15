@@ -7,10 +7,8 @@
 // your secret key, then (and only then) activates the subscription.
 //
 // DEPLOY (from a machine with the Supabase CLI + Deno installed):
-//   1. mkdir -p supabase/functions/verify-flutterwave-payment
-//   2. Save this file as supabase/functions/verify-flutterwave-payment/index.ts
-//   3. supabase secrets set FLW_SECRET_KEY=FLWSECK-xxxxxxxx
-//   4. supabase functions deploy verify-flutterwave-payment
+//   1. supabase secrets set FLW_SECRET_KEY=FLWSECK-xxxxxxxx
+//   2. supabase functions deploy verify-flutterwave-payment
 //
 // The client calls it with: supabase.functions.invoke('verify-flutterwave-payment', { body: { transaction_id, tx_ref } })
 // (see startCheckout() in uganda-pos-billing.js). The caller's JWT is

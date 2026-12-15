@@ -66,12 +66,16 @@ async function fetchAllData() {
   (stockRes.data || []).forEach(s => { stockMap[s.product_id] = num(s.quantity); });
 
   // 90-day product sales tally
+  // Cost per sale item: snapshot taken at sale time (v18) when present,
+  // else today's product cost. (Previously this read it.cost_price on
+  // rows that never had the column, so BI COGS was always 0.)
+  const costByProduct = Object.fromEntries((productsRes.data || []).map(p => [p.id, num(p.cost_price || 0)]));
   const prodSales = {};
   allSales.forEach(s => (s.sale_items || []).forEach(it => {
     if (!prodSales[it.product_id]) prodSales[it.product_id] = { qty: 0, revenue: 0, cost: 0, name: it.product_name };
     prodSales[it.product_id].qty += num(it.quantity);
     prodSales[it.product_id].revenue += num(it.line_total || num(it.quantity) * num(it.unit_price));
-    prodSales[it.product_id].cost += num(it.quantity) * num(it.cost_price || 0);
+    prodSales[it.product_id].cost += num(it.quantity) * (it.cost_price != null ? num(it.cost_price) : (costByProduct[it.product_id] || 0));
   }));
 
   // Category sales

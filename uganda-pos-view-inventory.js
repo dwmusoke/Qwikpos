@@ -386,7 +386,7 @@ function openProductModal(productId) {
               .from("product-images")
               .upload(path, resized, { upsert: true });
             if (uploadErr?.message?.includes("Bucket not found")) {
-              toast("Run uganda-pos-schema-v8c.sql to create storage buckets, then try again.", "error", 6000);
+              toast("Run 20260101110000_v8c.sql to create storage buckets, then try again.", "error", 6000);
             } else if (uploadErr) {
               toast("Image upload is: " + uploadErr.message, "error");
             } else {

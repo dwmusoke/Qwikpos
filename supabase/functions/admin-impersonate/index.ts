@@ -6,8 +6,6 @@
 // target user. The superadmin can then see the vendor's exact view.
 //
 // DEPLOY:
-//   mkdir -p supabase/functions/admin-impersonate
-//   cp uganda-pos-fn-admin-impersonate.ts supabase/functions/admin-impersonate/index.ts
 //   supabase functions deploy admin-impersonate
 //
 // CALL:
@@ -20,32 +18,48 @@
 // =====================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-auth",
-};
+const ALLOWED_ORIGINS = [
+  Deno.env.get("APP_ORIGIN") || "",
+  Deno.env.get("APP_ORIGIN_2") || "",
+  "http://localhost:3000",
+  "http://localhost:3001",
+].filter(Boolean);
+
+function getCorsHeaders(req?: Request): Record<string, string> {
+  const origin = req?.headers?.get("origin") || "";
+  const allowed = ALLOWED_ORIGINS.includes(origin)
+    ? origin
+    : ALLOWED_ORIGINS[0] || "*";
+  return {
+    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers":
+      "authorization, x-client-info, apikey, content-type, x-supabase-auth",
+  };
+}
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
+  const jsonForReq = (body: unknown, status = 200) => json(body, status, corsHeaders);
   if (req.method === "OPTIONS")
     return new Response("ok", { headers: corsHeaders });
 
   try {
     // Verify the caller is a superadmin
     const authHeader = req.headers.get("x-supabase-auth");
-    if (!authHeader) return json({ error: "Missing auth" }, 401);
+    if (!authHeader) return jsonForReq({ error: "Missing auth" }, 401);
 
-    const userClient = createClient(SUPABASE_URL, SUPABASE_URL, {
+    const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       global: { headers: { Authorization: `Bearer ${authHeader}` } },
     });
     const {
       data: { user },
     } = await userClient.auth.getUser();
-    if (!user) return json({ error: "Invalid token" }, 401);
+    if (!user) return jsonForReq({ error: "Invalid token" }, 401);
 
     const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
     const { data: caller } = await admin
@@ -55,11 +69,11 @@ Deno.serve(async (req) => {
       .single();
 
     if (!caller || caller.role !== "superadmin") {
-      return json({ error: "Not a superadmin" }, 403);
+      return jsonForReq({ error: "Not a superadmin" }, 403);
     }
 
     const { target_user_id } = await req.json();
-    if (!target_user_id) return json({ error: "target_user_id required" }, 400);
+    if (!target_user_id) return jsonForReq({ error: "target_user_id required" }, 400);
 
     // Verify target user exists
     const { data: target } = await admin
@@ -68,7 +82,7 @@ Deno.serve(async (req) => {
       .eq("id", target_user_id)
       .single();
 
-    if (!target) return json({ error: "Target user not found" }, 404);
+    if (!target) return jsonForReq({ error: "Target user not found" }, 404);
 
     // Generate a magic link for the target user
     const { data: linkData, error: linkErr } =
@@ -85,9 +99,9 @@ Deno.serve(async (req) => {
           email: target.email!,
         });
 
-      if (otpErr) return json({ error: otpErr.message }, 500);
+      if (otpErr) return jsonForReq({ error: otpErr.message }, 500);
 
-      return json({
+      return jsonForReq({
         success: true,
         method: "otp",
         target_email: target.email!,
@@ -96,7 +110,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    return json({
+    return jsonForReq({
       success: true,
       method: "magic_link",
       target_name: target.full_name,
@@ -104,11 +118,15 @@ Deno.serve(async (req) => {
     });
   } catch (err) {
     console.error(err);
-    return json({ error: String(err) }, 500);
+    return jsonForReq({ error: String(err) }, 500);
   }
 });
 
-function json(body: unknown, status = 200) {
+function json(
+  body: unknown,
+  status = 200,
+  corsHeaders: Record<string, string> = getCorsHeaders(),
+) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },

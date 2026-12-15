@@ -991,7 +991,9 @@ async function renderPnlTab(body) {
     const netRevenue = grossRevenue - vatCollected;
     const costByProduct = Object.fromEntries(STATE.products.map((p) => [p.id, Number(p.cost_price || 0)]));
     let cogs = 0;
-    salesRows.forEach((s) => (s.sale_items || []).forEach((it) => { cogs += Number(it.quantity || 0) * (costByProduct[it.product_id] || 0); }));
+    // Prefer the cost_price snapshot taken at sale time (v18); fall back
+    // to today's product cost for sales recorded before the snapshot existed.
+    salesRows.forEach((s) => (s.sale_items || []).forEach((it) => { cogs += Number(it.quantity || 0) * (it.cost_price != null ? Number(it.cost_price) : (costByProduct[it.product_id] || 0)); }));
     const grossProfit = netRevenue - cogs;
     const expenseRows = expenses || [];
     const expenseByCategory = {};

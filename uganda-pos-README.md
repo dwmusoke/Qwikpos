@@ -12,8 +12,9 @@ included — no build tools, no framework, just static files +
 
 | File | Purpose |
 |---|---|
-| `index.html` | **Deploy entry point** — app shell (login, signup, sidebar/topbar layout). Netlify/Vercel/etc. serve this automatically at `/` because of its name. |
-| `uganda-pos-index.html` | Identical copy, kept as the original working file — not needed for deployment |
+| `index.html` | **Deploy entry point** — public landing/marketing page served at `/` (Netlify/Vercel/etc. serve it automatically because of its name). Links into `app.html` and `sandbox.html`. |
+| `app.html` | The actual app shell (login, signup, sidebar/topbar layout) — the PWA `start_url` is `/app.html` (see `uganda-pos-manifest.json`); `_redirects` also maps `/app` here. |
+| `sandbox.html` | Standalone EFRIS Sandbox API marketing/signup page (third-party vendors). Imports the shared Supabase config from `uganda-pos-core.js` (enforced by `npm test`). |
 | `uganda-pos-styles.css` | Full visual theme (light/dark) |
 | `uganda-pos-app.js` | Bootstrap: auth, router, sidebar wiring, subscription gating |
 | `uganda-pos-core.js` | Supabase client, shared state, currency/EFRIS/subscription helpers |
@@ -34,26 +35,30 @@ included — no build tools, no framework, just static files +
 | `uganda-pos-sw.js` | Service worker — offline app shell caching |
 | `uganda-pos-manifest.json` | PWA manifest (installable on phones/tablets) |
 | `uganda-pos-icon.svg` | App icon |
-| `uganda-pos-schema.sql` | Core Supabase/Postgres schema (single business) |
-| `uganda-pos-seed.sql` | Optional demo business/branch/currencies (skip for real multi-vendor use) |
-| `uganda-pos-schema-billing.sql` | Plans, subscriptions, superadmin, self-serve signup RPC |
-| `uganda-pos-schema-v2.sql` | **Run this too** — live EFRIS credentials, expenses, quotations, RLS hardening |
-| `uganda-pos-fn-verify-flutterwave-payment.ts` | Edge function: confirms inline payments, activates subscriptions |
-| `uganda-pos-fn-flutterwave-webhook.ts` | Edge function: Flutterwave's async webhook (source of truth) |
-| `uganda-pos-fn-efris-register-product.ts` | Edge function: registers a product with your live EFRIS provider |
-| `uganda-pos-fn-efris-submit-invoice.ts` | Edge function: fiscalises a staged invoice with your live EFRIS provider |
-| `uganda-pos-fn-efris-stock-api.ts` | Edge function: REST stock API (increase/decrease/transfer/set stock levels) |
-| `uganda-pos-fn-efris-query-api.ts` | Edge function: REST query API (taxpayer search, excise duty, products, invoices, sync) |
-| `uganda-pos-fn-daily-summary.ts` | Edge function: SMS daily sales summary (Africa's Talking), run on a schedule |
+| `supabase/migrations/` | All schema as timestamped migrations applied in filename order (base schema → billing → v2…v17). See `supabase/migrations/README.md` for the old-filename mapping and how to apply. |
+| `supabase/seed.sql` | Optional demo business/branch/currencies (skip for real multi-vendor use) |
+| `supabase/functions/verify-flutterwave-payment/index.ts` | Edge function: confirms inline payments, activates subscriptions |
+| `supabase/functions/flutterwave-webhook/index.ts` | Edge function: Flutterwave's async webhook (source of truth) |
+| `supabase/functions/efris-register-product/index.ts` | Edge function: registers a product with your live EFRIS provider |
+| `supabase/functions/efris-submit-invoice/index.ts` | Edge function: fiscalises a staged invoice with your live EFRIS provider |
+| `supabase/functions/efris-stock-api/index.ts` | Edge function: REST stock API (increase/decrease/transfer/set stock levels) |
+| `supabase/functions/efris-query-api/index.ts` | Edge function: REST query API (taxpayer search, excise duty, products, invoices, sync) |
+| `supabase/functions/daily-summary/index.ts` | Edge function: SMS daily sales summary (Africa's Talking), run on a schedule |
+
+> Edge functions live **only** under `supabase/functions/<name>/index.ts` — that folder is the single source of truth. Deploy with `supabase functions deploy <name>` (add `--no-verify-jwt` for `flutterwave-webhook` and `daily-summary`).
 
 ## 1. Create your Supabase project
 
 1. Go to [supabase.com](https://supabase.com) → New Project (free tier is enough to start).
-2. Open **SQL Editor** and run, **in this order**:
-   1. `uganda-pos-schema.sql`
-   2. `uganda-pos-schema-billing.sql` (adds plans/subscriptions/superadmin/self-serve signup)
-   3. `uganda-pos-schema-v2.sql` (live EFRIS credentials, expenses, quotations linkage, RLS hardening — see §9 and §13)
-   - Skip `uganda-pos-seed.sql` for a real multi-vendor deployment — vendors create their own
+2. Apply the schema from `supabase/migrations/` (30 migrations, applied in
+   filename order: base schema → billing → v2 (live EFRIS credentials,
+   expenses, quotations, RLS — see §9/§13) → … → v17 plan-limit enforcement).
+   - **With the Supabase CLI:** `supabase link --project-ref YOUR-PROJECT-REF` then `supabase db push`.
+   - **Without the CLI:** run each file in `supabase/migrations/` in order in the SQL Editor.
+   - **Existing project** (schema applied manually before migrations existed):
+     record them as applied instead of re-running — `supabase migration repair --status applied <versions…>`
+     (see `supabase/migrations/README.md`). New migrations only (v16/v17 onwards) still need running.
+   - Skip `supabase/seed.sql` for a real multi-vendor deployment — vendors create their own
      business by signing up in the app. It's only useful if you want one demo/manual business.
 3. Go to **Project Settings → API** and copy your **Project URL** and **anon public key**.
 
@@ -69,10 +74,10 @@ export const FLW_PUBLIC_KEY = 'FLWPUBK-YOUR-PUBLIC-KEY-X'; // Flutterwave Dashbo
 
 ## 3. Run it
 
-Because the app uses native ES modules, opening `index.html` directly as a
+Because the app uses native ES modules, opening `app.html` directly as a
 `file://` URL will not work in most browsers — serve it over HTTP:
 
-- **Quickest:** `npx serve .` (or `python3 -m http.server`) inside this folder, then visit the printed `localhost` URL.
+- **Quickest:** `npx serve .` (or `python3 -m http.server`) inside this folder, then visit `localhost:<port>/app.html` (the app; `/` is the marketing landing page).
 - **To share with vendors / install on phones:** deploy the whole folder as-is
   to any static host — Netlify, Vercel, Cloudflare Pages, or GitHub Pages all work
   with zero configuration since there's no build step.
@@ -81,11 +86,10 @@ Because the app uses native ES modules, opening `index.html` directly as a
 that directly contains `index.html` and all the `uganda-pos-*` files — that's
 this whole folder, as one flat directory, with no build command and no
 publish-directory subfolder needed (leave "Build command" blank and "Publish
-directory" as `.` / the repo root). Netlify serves `index.html` automatically
-at `/`; every other file (`uganda-pos-core.js`, `uganda-pos-styles.css`, etc.)
-is loaded relative to it, so nothing else needs configuring.
-`uganda-pos-index.html` is kept alongside it as the original working copy —
-harmless to include, but `index.html` is the one Netlify actually serves.
+directory" as `.` / the repo root). Netlify serves `index.html` (landing page)
+automatically at `/`; `_redirects` maps `/app` → `app.html`, and every other
+file (`uganda-pos-core.js`, `uganda-pos-styles.css`, etc.) is loaded relative
+to `app.html`, so nothing else needs configuring.
 
 Once deployed over HTTPS, anyone can open the link and click **"Start your
 14-day free trial"** to create their own business — no manual database work
@@ -100,7 +104,7 @@ needed per vendor anymore.
 1. A visitor picks a plan on the signup screen (reads live from the public
    `plans` table) and fills in business name, their name, email/password.
 2. The app calls `supabase.auth.signUp()`, then the `create_business_and_owner()`
-   Postgres function (see `uganda-pos-schema-billing.sql`) — this creates their
+   Postgres function (see `20260101010000_billing.sql`) — this creates their
    `businesses` row, a "Main Branch", links them as `admin` in `app_users`, sets
    up their chosen base currency, and starts a 14-day `trialing` subscription.
 3. If your Supabase project requires email confirmation (the default), the
@@ -112,7 +116,7 @@ needed per vendor anymore.
 
 ## 5. Plans, trials & feature gating
 
-Three plans are seeded in `uganda-pos-schema-billing.sql` — **Starter**
+Three plans are seeded in `20260101010000_billing.sql` — **Starter**
 (UGX 60,000/mo), **Growth** (UGX 150,000/mo), **Pro** (UGX 300,000/mo). Each
 plan's `features` jsonb controls what a business can use:
 
@@ -122,7 +126,7 @@ plan's `features` jsonb controls what a business can use:
 | `efris` | EFRIS nav item redirects to Billing with an upgrade prompt |
 | `reports_export` | Reports nav item redirects to Billing with an upgrade prompt |
 | `accounting` | Accounting nav item (expenses + statements) redirects to Billing with an upgrade prompt |
-| `max_branches` / `max_users` | Shown on the pricing/plan cards today; not yet hard-enforced in the UI — a natural next step if you want server-side limits |
+| `max_branches` / `max_users` | Hard-enforced server-side by BEFORE INSERT triggers (`20260102060000_v17_plan_limits.sql`); 999 = unlimited, and businesses with no active/trialing subscription row are not blocked (they're paywalled app-side) |
 
 Edit prices/features any time from the **Platform Admin → Plans** table (only
 visible to a superadmin), or directly in the `plans` table.
@@ -158,11 +162,7 @@ activating a subscription. You need the
 supabase login
 supabase link --project-ref YOUR-PROJECT-REF
 
-mkdir -p supabase/functions/verify-flutterwave-payment
-cp uganda-pos-fn-verify-flutterwave-payment.ts supabase/functions/verify-flutterwave-payment/index.ts
 
-mkdir -p supabase/functions/flutterwave-webhook
-cp uganda-pos-fn-flutterwave-webhook.ts supabase/functions/flutterwave-webhook/index.ts
 
 supabase secrets set FLW_SECRET_KEY=FLWSECK-xxxxxxxx FLW_WEBHOOK_HASH=some-long-random-string
 
@@ -244,12 +244,8 @@ response locally — nothing leaves the browser.
 4. Deploy the two live-mode edge functions:
 
 ```bash
-mkdir -p supabase/functions/efris-register-product
-cp uganda-pos-fn-efris-register-product.ts supabase/functions/efris-register-product/index.ts
 supabase functions deploy efris-register-product
 
-mkdir -p supabase/functions/efris-submit-invoice
-cp uganda-pos-fn-efris-submit-invoice.ts supabase/functions/efris-submit-invoice/index.ts
 supabase functions deploy efris-submit-invoice
 ```
 
@@ -269,8 +265,6 @@ Zero-rated, Exempt and Deemed categories.
 RESTful stock operations matching the WEAF EFRIS stock endpoints:
 
 ```bash
-mkdir -p supabase/functions/efris-stock-api
-cp uganda-pos-fn-efris-stock-api.ts supabase/functions/efris-stock-api/index.ts
 supabase functions deploy efris-stock-api
 ```
 
@@ -291,8 +285,6 @@ High-level query endpoints mirroring the WEAF EFRIS REST API. Delegates
 cryptographic S2S operations to `efris-s2s` internally.
 
 ```bash
-mkdir -p supabase/functions/efris-query-api
-cp uganda-pos-fn-efris-query-api.ts supabase/functions/efris-query-api/index.ts
 supabase functions deploy efris-query-api
 ```
 
@@ -390,9 +382,9 @@ The **Accounting** tab (Growth/Pro plans) has two parts:
 
 **These are managerial estimates, clearly labelled as such on every screen —
 not statutory financial statements.** There's no full double-entry ledger, no
-accruals, and Cost of Goods Sold uses *today's* cost price rather than the
-historical cost at the time of each sale (sale line items don't snapshot
-cost). Treat it as a fast operational read, and hand it to a real accountant
+accruals, and Cost of Goods Sold uses the cost snapshot taken at sale time
+(`sale_items.cost_price`, v18) — falling back to *today's* product cost only
+for sales recorded before that snapshot existed. Treat it as a fast operational read, and hand it to a real accountant
 before filing anything with URA.
 
 ## 12. Barcode labels & cashier performance
@@ -408,7 +400,7 @@ before filing anything with URA.
 
 ## 13. WhatsApp/SMS daily summary
 
-`uganda-pos-fn-daily-summary.ts` is a scheduled edge function that, once a
+`supabase/functions/daily-summary/index.ts` is a scheduled edge function that, once a
 day, sends every opted-in business an SMS with yesterday's sales total,
 transaction count, top-selling product and low-stock count.
 
@@ -420,8 +412,6 @@ transaction count, top-selling product and low-stock count.
 3. Deploy and schedule it:
 
 ```bash
-mkdir -p supabase/functions/daily-summary
-cp uganda-pos-fn-daily-summary.ts supabase/functions/daily-summary/index.ts
 supabase functions deploy daily-summary --no-verify-jwt
 supabase secrets set AT_USERNAME=your_at_username AT_API_KEY=your_at_api_key CRON_SECRET=some-long-random-string
 ```
@@ -450,11 +440,14 @@ It's deployed with `--no-verify-jwt` because pg_cron calls it server-to-server
 with no user session — the `x-cron-secret` header (checked inside the
 function) is what stops anyone else from triggering it if they find the URL.
 
-**Swapping in WhatsApp:** the Settings toggle already has an SMS/WhatsApp
-channel selector — the WhatsApp path currently logs a no-op. Wire up
-[Twilio's WhatsApp API](https://www.twilio.com/docs/whatsapp/api) (or Africa's
-Talking's own WhatsApp product) inside `uganda-pos-fn-daily-summary.ts` where
-that comment points; the message text (`buildMessage()`) doesn't need to change.
+**WhatsApp:** businesses with the channel set to WhatsApp are sent via
+`sendWhatsapp()` in `daily-summary` (and `send-receipt` for on-demand receipts).
+Configure one of: per-business Africa's Talking (Settings → WhatsApp Business API:
+provider `africastalking`, enabled, API key + sender number), or platform-wide
+secrets — `WHATSAPP_PROVIDER=africastalking` (+ `AT_WHATSAPP_NUMBER`),
+`WHATSAPP_PROVIDER=twilio` (+ `TWILIO_ACCOUNT_SID`/`TWILIO_AUTH_TOKEN`/`TWILIO_WHATSAPP_FROM`),
+or `WHATSAPP_PROVIDER=meta` (+ `META_WHATSAPP_TOKEN`/`META_PHONE_NUMBER_ID`).
+Unconfigured WhatsApp fails soft per business (`success:false` + note) instead of erroring.
 
 ## 14. Offline behavior
 
@@ -467,24 +460,34 @@ saving one offline, so it's kept simple).
 
 ## 15. Extending it
 
-- **Hard plan limits** — `max_branches`/`max_users` are on the plan cards but
-  not yet enforced with a server-side check; add a trigger or edge function
-  check if you want to hard-block over-limit usage instead of relying on the UI.
+- **Plan limits on updates** — `max_branches`/`max_users` are enforced on
+  INSERT (v17 triggers). Moving a branch/user between businesses via UPDATE
+  bypasses them; add the same check to UPDATE triggers if that ever matters.
 - **Manufacturing/BOM and field sales modules** — deliberately out of scope
   for this build; the schema (products, stock_movements) is a reasonable
   foundation if you want to add them later.
 - **Row Level Security** — business isolation + superadmin bypass now covers
   every tenant-scoped table, including branches, categories, suppliers,
-  stock, purchase orders and supplier payments (`uganda-pos-schema-v2.sql`
+  stock, purchase orders and supplier payments (`20260101030000_v2.sql`
   §8). `currencies`, `exchange_rates` and `tax_categories` stay unscoped on
   purpose — they're shared reference data, not per-tenant.
-- **Historical COGS** — Accounting's P&L uses today's cost price for COGS
-  since `sale_items` doesn't snapshot cost at sale time; add a `cost_price`
-  column to `sale_items` (set at checkout) if you want it to be exact.
+- **Historical COGS** — solved for new sales by v18 (`sale_items.cost_price`
+  snapshot at checkout + DB trigger backstop; accounting fallback and BI use
+  it). Sales from before v18 have no snapshot and fall back to current cost.
 - **Annual billing / proration / dunning emails** — the current billing model
   is simple monthly Flutterwave charges; a recurring "renew" reminder (e.g. a
   scheduled edge function that emails vendors a few days before
   `current_period_end`) is a good next addition.
+
+## 16. Development checks
+
+`npm test` (Node 22+, no dependencies to install beyond the lockfile) runs
+`scripts/check.mjs`: JS syntax for every module, service-worker precache
+completeness, single-source Supabase config, no duplicate root
+edge-function copies, no wildcard-only CORS, migration naming, security
+headers, JSON validity. CI (`.github/workflows/ci.yml`) runs the same plus
+an esbuild parse of all edge functions. `package.json`/`package-lock.json`
+are tracked — don't re-ignore them.
 
 ## Uganda business types this fits out of the box
 

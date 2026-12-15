@@ -328,7 +328,7 @@ async function openProductModal(productId) {
           const path = `${STATE.business.id}/${saved.id}.${ext}`;
           const { error: uploadErr } = await supabase.storage.from('product-images').upload(path, resized, { upsert: true });
           if (uploadErr?.message?.includes("Bucket not found")) {
-            toast("Run uganda-pos-schema-v8c.sql to create storage buckets, then try again.", "error", 6000);
+            toast("Run 20260101110000_v8c.sql to create storage buckets, then try again.", "error", 6000);
           } else if (uploadErr) {
             toast("Image upload failed: " + uploadErr.message, "error");
           } else {

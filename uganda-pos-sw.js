@@ -3,7 +3,7 @@
 // carts, drafting sales) when the connection drops — sales sync to Supabase
 // automatically once back online (see app.js -> flushOfflineQueue).
 
-const CACHE_NAME = "uganda-pos-v43";
+const CACHE_NAME = "uganda-pos-v44";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -11,7 +11,10 @@ const APP_SHELL = [
   "./uganda-pos-styles.css",
   "./uganda-pos-core.js",
   "./uganda-pos-app.js",
+  "./uganda-pos-billing.js",
   "./uganda-pos-i18n.js",
+  "./uganda-pos-view-bi.js",
+  "./uganda-pos-view-onboarding.js",
   "./uganda-pos-view-dashboard.js",
   "./uganda-pos-view-pos.js",
   "./uganda-pos-view-quotations.js",
@@ -46,10 +49,17 @@ const APP_SHELL = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
-      .catch(() => {}),
+    caches.open(CACHE_NAME).then(async (cache) => {
+      // Cache files individually: cache.addAll() is atomic, so one 404
+      // would silently drop the ENTIRE precache (previous .catch(()=>{})).
+      const results = await Promise.allSettled(
+        APP_SHELL.map((url) => cache.add(url)),
+      );
+      results.forEach((r, i) => {
+        if (r.status === "rejected")
+          console.warn("[sw] precache failed:", APP_SHELL[i], r.reason);
+      });
+    }),
   );
   self.skipWaiting();
 });

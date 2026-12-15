@@ -13,8 +13,6 @@
 // Auth: Authorization: Bearer <sandbox_api_key>
 //
 // DEPLOY:
-//   mkdir -p supabase/functions/efris-sandbox-api
-//   cp uganda-pos-fn-efris-sandbox-api.ts supabase/functions/efris-sandbox-api/index.ts
 //   supabase functions deploy efris-sandbox-api --no-verify-jwt
 // =====================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";

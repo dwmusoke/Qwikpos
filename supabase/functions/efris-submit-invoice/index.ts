@@ -7,12 +7,10 @@
 // live mode and saved an API key in Settings.
 //
 // DEPLOY:
-//   mkdir -p supabase/functions/efris-submit-invoice
-//   cp uganda-pos-fn-efris-submit-invoice.ts supabase/functions/efris-submit-invoice/index.ts
 //   supabase functions deploy efris-submit-invoice
 //
 // This file intentionally duplicates the small registration helper from
-// uganda-pos-fn-efris-register-product.ts (rather than importing across
+// supabase/functions/efris-register-product/index.ts (rather than importing across
 // function folders) so each function stays a simple, independent copy-paste
 // deploy — auto-registers any product on the sale that hasn't been sent
 // to EFRIS yet before fiscalising the invoice itself.
@@ -137,7 +135,7 @@ Deno.serve(async (req) => {
         corsHeaders,
       );
     // Only admin/manager can submit EFRIS invoices
-    if (!["admin", "manager"].includes(appUser.role) && !appUser.business_id) {
+    if (!["admin", "manager"].includes(appUser.role)) {
       return json(
         { success: false, error: "Insufficient permissions" },
         403,

@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Repo checks (JS syntax, SW precache, config dedup, migrations)
+        run: npm test
+      - name: Parse edge functions (TypeScript syntax via esbuild)
+        run: npx -y esbuild supabase/functions/*/index.ts --outdir=/tmp/esbuild-out --log-level=warning

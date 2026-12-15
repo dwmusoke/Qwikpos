@@ -1510,7 +1510,7 @@ async function renderActiveSessions(el) {
     console.error("Active sessions error:", e);
     el.innerHTML = `<div class="empty-state" style="padding:40px 24px;">
       <h3 style="margin:0 0 8px;font-size:17px;font-weight:700;">Unable to load sessions</h3>
-      <p style="color:var(--text-muted);max-width:500px;margin:0;">Run <b>uganda-pos-schema-v11-sessions.sql</b> in Supabase SQL Editor to enable session tracking.</p>
+      <p style="color:var(--text-muted);max-width:500px;margin:0;">Run <b>20260102000000_v11_sessions.sql</b> in Supabase SQL Editor to enable session tracking.</p>
     </div>`;
     return;
   }
@@ -1560,7 +1560,7 @@ async function renderActiveSessions(el) {
                 </td>
               </tr>
             `;
-              }
+                })
               .join("") ||
               '<tr><td colspan="9"><div class="empty-state">No active sessions</div></td></tr>'
             }

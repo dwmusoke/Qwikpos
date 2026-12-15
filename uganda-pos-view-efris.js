@@ -1054,15 +1054,17 @@ async function shareEfrisReceiptEmail(invoice) {
   if (customerEmail) {
     // Try the send-receipt edge function
     try {
-      const { SUPABASE_URL, SUPABASE_ANON_KEY } = await import("./uganda-pos-core.js");
+      const { SUPABASE_URL, SUPABASE_ANON_KEY, supabase } = await import("./uganda-pos-core.js");
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(`${SUPABASE_URL}/functions/v1/send-receipt`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          Authorization: `Bearer ${session?.access_token || SUPABASE_ANON_KEY}`,
+          apikey: SUPABASE_ANON_KEY,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ 
-          sale_id: invoice.sale_id, 
+        body: JSON.stringify({
+          sale_id: invoice.sale_id,
           channel: "email",
           custom_message: message,
           to_email: customerEmail 
@@ -1092,15 +1094,17 @@ async function shareEfrisReceiptSms(invoice) {
   if (customerPhone) {
     // Try the send-receipt edge function
     try {
-      const { SUPABASE_URL, SUPABASE_ANON_KEY } = await import("./uganda-pos-core.js");
+      const { SUPABASE_URL, SUPABASE_ANON_KEY, supabase } = await import("./uganda-pos-core.js");
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(`${SUPABASE_URL}/functions/v1/send-receipt`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          Authorization: `Bearer ${session?.access_token || SUPABASE_ANON_KEY}`,
+          apikey: SUPABASE_ANON_KEY,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ 
-          sale_id: invoice.sale_id, 
+        body: JSON.stringify({
+          sale_id: invoice.sale_id,
           channel: "sms",
           custom_message: message,
           to_phone: customerPhone 
