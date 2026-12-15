@@ -11,6 +11,7 @@ import {
   toast,
   openModal,
   closeModal,
+  hasFeature,
   fmtDate,
   sanitizeCsvValue,
   registerPushSubscription,
@@ -373,7 +374,10 @@ function showTemplateModal(existing, templates) {
     closeModal();
   });
 
-  // ── AI template generation ────────────────────────────────────────
+  // ── AI template generation (plan-gated: ai_assistant feature) ─────
+  if (!STATE.isSuperadmin && !hasFeature("ai_assistant")) {
+    $("tmpl-ai-generate")?.classList.add("hidden");
+  }
   $("tmpl-ai-generate")?.addEventListener("click", () => {
     const box = $("tmpl-ai-prompt");
     box.style.display = box.style.display === "block" ? "none" : "block";
@@ -399,14 +403,18 @@ function showTemplateModal(existing, templates) {
       const { error, data } = await supabase.functions.invoke("ai-notifications", {
         body: { action: "generate_template", description: desc, channel, name },
       });
-      if (error) throw new Error(error.message || String(error));
+      if (error) {
+        let upgradeNeeded = false;
+        try { upgradeNeeded = !!(await error.context?.json())?.upgrade; } catch {}
+        throw new Error(upgradeNeeded ? "upgrade" : error.message || String(error));
+      }
 
       if (data?.subject) $("tmpl-subject").value = data.subject;
       if (data?.body_template) $("tmpl-body").value = data.body_template;
       toast(`Template generated (${data.source || "ai"})`, "success");
       $("tmpl-ai-prompt").style.display = "none";
     } catch (e) {
-      toast("AI generation failed: " + e.message, "error");
+      toast(e.message === "upgrade" ? "AI assistant is not included in your plan — upgrade to a plan with AI to use template generation." : "AI generation failed: " + e.message, "error");
     } finally {
       btn.textContent = orig;
       btn.disabled = false;

@@ -76,6 +76,7 @@ export async function renderBilling(root, { paywall = false } = {}) {
           <li>${p.features?.multi_currency ? '✅' : '—'} Multi-currency</li>
           <li>${p.features?.efris ? '✅' : '—'} EFRIS e-invoicing</li>
           <li>${p.features?.reports_export ? '✅' : '—'} Report exports</li>
+          <li>${p.features?.ai_assistant ? '✅' : '—'} AI assistant (summaries &amp; templates)</li>
         </ul>
         <button class="btn ${isCurrent ? 'btn-secondary' : 'btn-primary'} btn-block" data-pay="${p.code}" ${isCurrent ? 'disabled' : ''}>
           ${isCurrent ? 'Current Plan' : (active ? 'Switch & Pay' : 'Subscribe & Pay')}

@@ -31,6 +31,7 @@ export async function initSignupScreen() {
         <li>${p.features?.multi_currency ? "✅" : "—"} Multi-currency</li>
         <li>${p.features?.efris ? "✅" : "—"} EFRIS e-invoicing</li>
         <li>${p.features?.reports_export ? "✅" : "—"} Report exports</li>
+        <li>${p.features?.ai_assistant ? "✅" : "—"} AI assistant</li>
       </ul>
       <button class="btn btn-primary btn-block" data-plan="${p.code}">Select ${escapeHtml(p.name)}</button>
     </div>

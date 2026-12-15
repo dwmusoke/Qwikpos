@@ -12,6 +12,7 @@ import {
   loadNotifications,
   markNotificationRead,
   markAllNotificationsRead,
+  hasFeature,
   createNotification,
   snoozeNotification,
   fmtDate,
@@ -108,7 +109,10 @@ export async function renderNotifications(root) {
     toast("Notifications cleared", "success");
   });
 
-  // ── AI summary ────────────────────────────────────────────────────
+  // ── AI summary (plan-gated: ai_assistant feature, enforced server-side too) ──
+  if (!STATE.isSuperadmin && !hasFeature("ai_assistant")) {
+    $("notif-ai-summary-btn")?.classList.add("hidden");
+  }
   $("notif-ai-summary-btn")?.addEventListener("click", async () => {
     const box = $("notif-ai-summary");
     const src = $("notif-ai-source");
@@ -126,11 +130,17 @@ export async function renderNotifications(root) {
       const { error, data } = await supabase.functions.invoke("ai-notifications", {
         body: { action: "summarize", notifications: target, period: "today" },
       });
-      if (error) throw new Error(error.message || String(error));
+      if (error) {
+        let upgradeNeeded = false;
+        try { upgradeNeeded = !!(await error.context?.json())?.upgrade; } catch {}
+        throw new Error(upgradeNeeded ? "upgrade" : error.message || String(error));
+      }
       txt.textContent = data?.summary || "No summary available.";
       src.textContent = data?.source || "—";
     } catch (e) {
-      txt.textContent = "AI summary unavailable — configure AI_API_KEY secret or try again later.";
+      txt.textContent = e.message === "upgrade"
+        ? "AI assistant is not included in your plan — upgrade to a plan with AI to use summaries."
+        : "AI summary unavailable — configure AI_API_KEY secret or try again later.";
       src.textContent = "offline";
       console.error("AI summary failed:", e);
     }

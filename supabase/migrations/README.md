@@ -80,4 +80,5 @@ same result, nothing tracks what has been applied.
 | *(new)* returns: phantom column + invoice_type check + atomic restock RPC | `20260102100000_v21_returns_atomic_restock.sql` |
 | *(new)* phantom columns (primary_phone, receipt_color) + audit UA param | `20260102110000_v22_phantom_columns_audit_ua.sql` |
 | *(new)* server-side sales/tax aggregation RPCs | `20260102120000_v23_server_aggregates.sql` |
+| *(new)* seed `ai_assistant` plan feature (Pro) | `20260102130000_v24_ai_plan_gate.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |

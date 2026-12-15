@@ -146,6 +146,34 @@ Deno.serve(async (req) => {
   } = await userClient.auth.getUser();
   if (authErr || !user) return jsonForReq({ error: "Not authenticated" }, 401);
 
+  // Plan gate: the platform API key pays for every call, so entitlement
+  // is checked server-side (hiding buttons in the UI is not enforcement).
+  // Superadmins bypass; everyone else needs ai_assistant on their plan
+  // (seeded on Pro by v24; editable per plan in Platform Admin).
+  const { data: caller } = await admin
+    .from("app_users")
+    .select("business_id, role")
+    .eq("id", user.id)
+    .single();
+  if (!caller) return jsonForReq({ error: "Not authenticated" }, 401);
+  if (caller.role !== "superadmin") {
+    const upgradeBody = {
+      error: "AI assistant is not included in your plan. Upgrade to a plan with AI to use this feature.",
+      upgrade: true,
+    };
+    if (!caller.business_id) return jsonForReq(upgradeBody, 403);
+    const { data: sub } = await admin
+      .from("subscriptions")
+      .select("plans(features)")
+      .eq("business_id", caller.business_id)
+      .in("status", ["trialing", "active"])
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const feats = (sub as any)?.plans?.features;
+    if (!feats?.ai_assistant) return jsonForReq(upgradeBody, 403);
+  }
+
   let body: any;
   try { body = await req.json(); } catch { return jsonForReq({ error: "Invalid JSON" }, 400); }
 
