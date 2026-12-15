@@ -1278,6 +1278,18 @@ export async function submitSaleToSupabase(payload) {
         .from("efris_queue")
         .insert({ efris_invoice_id: efrisInvoice.id, status: "pending" });
     }
+    // Auto-submit in live mode so online sales fiscalise without a trip
+    // to the EFRIS tab (offline sales already auto-submit on reconnect
+    // via flushOfflineEfrisQueue). Failures stay queued (pending/failed)
+    // for manual submit — never block the sale.
+    if (efrisInvoice && STATE.business?.efris_live_enabled) {
+      const autoFn = STATE.business.efris_provider === "direct_s2s" ? "efris-s2s" : "efris-submit-invoice";
+      const autoBody = autoFn === "efris-s2s"
+        ? { action: "fiscalise_invoice", payload: { efris_invoice_id: efrisInvoice.id } }
+        : { efrisInvoiceId: efrisInvoice.id };
+      const { error: submitErr } = await supabase.functions.invoke(autoFn, { body: autoBody });
+      if (submitErr) console.warn("EFRIS auto-submit failed — invoice remains queued for manual submit:", submitErr.message || submitErr);
+    }
     }
   } catch (e) {
     console.warn("EFRIS staging failed (sale still recorded):", e);

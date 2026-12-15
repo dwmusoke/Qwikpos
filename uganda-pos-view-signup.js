@@ -67,6 +67,39 @@ export async function initSignupScreen() {
   }
 
   $("signup-form").addEventListener("submit", onSubmit);
+
+  // Resend-confirmation affordances (signup + login screens): without
+  // these, a lost confirmation email leaves the user with no in-app
+  // recovery path short of signing up again.
+  const makeResendBtn = (id) => {
+    const btn = document.createElement("button");
+    btn.id = id;
+    btn.type = "button";
+    btn.className = "btn btn-secondary btn-block";
+    btn.style.marginTop = "10px";
+    btn.style.display = "none";
+    btn.textContent = "Didn't get the email? Resend confirmation";
+    btn.addEventListener("click", async () => {
+      const email = ($("signup-email")?.value || $("login-email")?.value || "").trim();
+      if (!email) { toast("Enter your email first, then tap resend.", "error"); return; }
+      btn.disabled = true;
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email,
+        options: { emailRedirectTo: window.location.origin + "/app.html" },
+      });
+      btn.disabled = false;
+      if (error) toast(error.message, "error");
+      else toast("Confirmation email resent — check your inbox (and spam folder).", "success", 6000);
+    });
+    return btn;
+  };
+  const signupResendBtn = makeResendBtn("signup-resend-btn");
+  signupResendBtn.style.display = "block"; // email field is right above it
+  $("signup-form").after(signupResendBtn);
+  const loginResendBtn = makeResendBtn("login-resend-btn");
+  $("login-form")?.after(loginResendBtn);
+  if (localStorage.getItem(PENDING_KEY)) loginResendBtn.style.display = "block";
 }
 
 async function onSubmit(e) {
@@ -143,6 +176,8 @@ async function onSubmit(e) {
       "success",
       8000,
     );
+    const loginResend = $("login-resend-btn");
+    if (loginResend) loginResend.style.display = "block";
     $("signup-screen").classList.add("hidden");
     $("login-screen").classList.remove("hidden");
     btn.disabled = false;

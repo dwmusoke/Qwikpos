@@ -393,10 +393,23 @@ function populateUserChip() {
   if (STATE.subscription?.status === "trialing" && isSubscriptionActive()) {
     trialPill.textContent = `🎁 Trial — ${trialDaysLeftSafe()} day(s) left`;
     trialPill.classList.add("show");
+  } else if (STATE.subscription?.status === "active" && isSubscriptionActive()) {
+    // Paid plan nearing period end: warn early with a path to Billing
+    // (previously only trialing/inactive states showed the pill).
+    const daysLeft = STATE.subscription.current_period_end
+      ? Math.max(0, Math.ceil((new Date(STATE.subscription.current_period_end) - new Date()) / 864e5))
+      : Infinity;
+    if (daysLeft <= 3) {
+      trialPill.textContent = `🔄 Subscription expires in ${daysLeft} day(s) — tap to renew`;
+      trialPill.classList.add("show");
+    }
   } else if (!isSubscriptionActive()) {
     trialPill.textContent = "⚠️ Subscription inactive";
     trialPill.classList.add("show", "offline-pill-danger");
   }
+  trialPill.style.cursor = "pointer";
+  trialPill.title = "Subscription & billing";
+  trialPill.onclick = () => document.querySelector('[data-route="billing"]')?.click();
 }
 
 function trialDaysLeftSafe() {

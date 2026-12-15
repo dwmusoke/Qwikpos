@@ -445,10 +445,46 @@ export async function renderDashboard(root) {
   // ── Default chart: 7-day ──
   const defaultChart = buildTrendChart(periodData["7d"], periodPrevData["7d"], "revenue", null, baseCurrency, CHART_UID());
 
+  // ── Onboarding checklist (first-run guidance; hides when complete/dismissed) ──
+  let onboardingHtml = "";
+  const onboardingKey = `ugpos_onboarding_done_${STATE.business?.id || "none"}`;
+  if (!localStorage.getItem(onboardingKey)) {
+    const [teamRes, salesCountRes] = await Promise.all([
+      supabase.from("app_users").select("id", { count: "exact", head: true }).eq("business_id", STATE.business.id).eq("is_active", true),
+      supabase.from("sales").select("id", { count: "exact", head: true }).eq("business_id", STATE.business.id).neq("sale_type", "quotation"),
+    ]);
+    const hasStock = Object.values(STATE.stockByProduct || {}).some((q) => Number(q) > 0);
+    const steps = [
+      { done: !!(STATE.business.tin && STATE.business.phone && STATE.business.address), label: "Complete your business profile", hint: "TIN, phone and address appear on receipts and EFRIS invoices", route: "settings" },
+      { done: (STATE.products || []).length > 0, label: "Add your first product or service", hint: "Inventory → Add Product, then record opening stock", route: "products" },
+      { done: hasStock, label: "Record opening stock", hint: "So sales deduct from the right quantities", route: "inventory" },
+      { done: (salesCountRes?.count || 0) > 0, label: "Make your first sale", hint: "Sell (POS) — works offline and syncs later", route: "pos" },
+      { done: (teamRes?.count || 0) > 1, label: "Invite your team", hint: "Cashiers get their own logins and roles", route: "settings" },
+      { done: !!STATE.business.efris_live_enabled, label: "Connect EFRIS live submission", hint: "Optional — Settings → EFRIS. Sandbox simulation works without it", route: "settings", optional: true },
+    ];
+    const required = steps.filter((s) => !s.optional);
+    const doneRequired = required.filter((s) => s.done).length;
+    if (doneRequired < required.length) {
+      onboardingHtml = `
+    <div class="card" style="border-color:var(--brand);">
+      <div class="flex between" style="align-items:center;">
+        <div class="card-title" style="margin:0;">🚀 Getting started — ${doneRequired}/${required.length} done</div>
+        <button class="btn btn-secondary btn-sm" onclick="localStorage.setItem('${onboardingKey}','1');this.closest('.card').remove()">Dismiss</button>
+      </div>
+      ${steps.map((s) => `
+      <div class="summary-row">
+        <span>${s.done ? "✅" : "⬜"} <b>${escapeHtml(s.label)}</b> <span class="text-muted">— ${escapeHtml(s.hint)}</span></span>
+        ${s.done ? "" : `<button class="btn btn-secondary btn-sm" onclick="document.querySelector('[data-route=&quot;${s.route}&quot;]')?.click()">Go</button>`}
+      </div>`).join("")}
+    </div>`;
+    }
+  }
+
   // ── Render ──
   const totalAlerts = lowStock.length + expiryAlerts + (outstandingBalance > 0 ? 1 : 0);
 
   root.innerHTML = `
+    ${onboardingHtml}
     <!-- Executive KPIs (v2 — Grouped) -->
     <div class="dash-section">
       <div class="dash-section-header"><h2 class="dash-section-title">Executive Summary</h2><span class="dash-section-sub">Last 90 days vs prior 90 days</span></div>

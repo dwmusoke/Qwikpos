@@ -87,15 +87,41 @@ export async function renderBilling(root, { paywall = false } = {}) {
     const plan = (plans || []).find((p) => p.code === btn.dataset.pay);
     if (!plan) return;
     btn.disabled = true;
+    const prevPeriodEnd = STATE.subscription?.current_period_end || null;
+    const wasActive = isSubscriptionActive();
     await payForPlan(plan, {
       onSuccess: async () => {
         await loadSubscription();
         window.location.hash = '';
         window.location.reload();
       },
-      onClose: () => { btn.disabled = false; },
+      onClose: () => {
+        btn.disabled = false;
+        pollForActivation(prevPeriodEnd, wasActive);
+      },
     });
   }));
+}
+
+// Popup closed without the success callback (e.g. MoMo prompt approved
+// after closing): the Flutterwave webhook is the source of truth and may
+// activate the subscription seconds later. Poll briefly and reload when
+// the period actually advances, instead of leaving the user on a stale
+// paywall. Advanced = new period end, or inactive -> active transition.
+async function pollForActivation(prevPeriodEnd, wasActive) {
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    await loadSubscription();
+    const advanced =
+      STATE.subscription?.status === 'active' &&
+      STATE.subscription?.current_period_end &&
+      STATE.subscription.current_period_end !== prevPeriodEnd;
+    if (advanced || (!wasActive && isSubscriptionActive())) {
+      toast('Subscription activated 🎉', 'success', 5000);
+      window.location.reload();
+      return;
+    }
+  }
 }
 
 function statusBadge(sub, active) {

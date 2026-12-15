@@ -1173,7 +1173,16 @@ export function offlineQueueCount() {
 }
 
 export async function flushOfflineQueue(insertSaleFn) {
-  let list = JSON.parse(localStorage.getItem(OFFLINE_KEY) || "[]");
+  let list;
+  try {
+    list = JSON.parse(localStorage.getItem(OFFLINE_KEY) || "[]");
+    if (!Array.isArray(list)) throw new Error("queue is not an array");
+  } catch (e) {
+    // Corrupted storage must not wedge sync forever — reset and move on.
+    console.warn("Offline queue corrupted — resetting:", e?.message || e);
+    list = [];
+    localStorage.setItem(OFFLINE_KEY, "[]");
+  }
   if (!list.length) return;
   // Idempotency (v20): payloads queued before client_sale_id existed get
   // one now, persisted BEFORE any submit attempt, so every retry of the
