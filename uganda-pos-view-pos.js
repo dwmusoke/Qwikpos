@@ -1057,6 +1057,7 @@ async function finalizeSale(payments) {
     contact_phone: posContactPhone || null,
     contact_email: posContactEmail || null,
     notes: orderNotes.join(" | ") || null,
+    client_sale_id: crypto.randomUUID(),
     items,
     payments: payments.map((p) => ({
       method: p.method,
@@ -1096,54 +1097,105 @@ async function finalizeSale(payments) {
 }
 
 export async function submitSaleToSupabase(payload) {
-  const { data: saleNumberData } = await supabase.rpc("next_sale_number");
-  const saleNumber = saleNumberData || `INV-${Date.now()}`;
+  // Idempotent submission (v20): an offline-queue retry of a payload whose
+  // first attempt partially succeeded must RESUME that sale, not duplicate
+  // it (duplicate sale => double stock deduction + duplicate EFRIS staging).
+  // client_sale_id is stamped at checkout and persisted in the offline
+  // queue before the first attempt; the unique index backs the lookup.
+  let sale = null;
+  if (payload.client_sale_id) {
+    const { data: existing } = await supabase
+      .from("sales")
+      .select("*")
+      .eq("client_sale_id", payload.client_sale_id)
+      .maybeSingle();
+    sale = existing || null;
+  }
+  let resumed = !!sale;
 
-  const { data: sale, error: saleErr } = await supabase
-    .from("sales")
-    .insert({
-      business_id: STATE.business.id,
-      branch_id: payload.branch_id || STATE.branch?.id,
-      sale_number: saleNumber,
-      customer_id: payload.customer_id,
-      cashier_id: STATE.appUser.id,
-      currency_code: payload.currency_code,
-      exchange_rate: payload.exchange_rate,
-      subtotal: payload.subtotal,
-      discount_total: payload.discount_total,
-      coupon_code: payload.coupon_code || null,
-      vat_total: payload.vat_total,
-      delivery_cost: payload.delivery_cost || 0,
-      grand_total: payload.final_total || payload.grand_total,
-      grand_total_base: payload.final_total_base || payload.grand_total_base,
-      payment_status: payload.payment_status,
-      delivery: payload.delivery || false,
-      delivery_address: payload.delivery_address || null,
-      delivery_location: payload.delivery_location || null,
-      contact_phone: payload.contact_phone || null,
-      contact_email: payload.contact_email || null,
-      notes: payload.notes || null,
-    })
-    .select()
-    .single();
-  if (saleErr) throw saleErr;
+  if (!sale) {
+    const { data: saleNumberData } = await supabase.rpc("next_sale_number");
+    const saleNumber = saleNumberData || `INV-${Date.now()}`;
 
-  const { error: itemsErr } = await supabase
+    const { data: inserted, error: saleErr } = await supabase
+      .from("sales")
+      .insert({
+        business_id: STATE.business.id,
+        branch_id: payload.branch_id || STATE.branch?.id,
+        sale_number: saleNumber,
+        client_sale_id: payload.client_sale_id || null,
+        customer_id: payload.customer_id,
+        cashier_id: STATE.appUser.id,
+        currency_code: payload.currency_code,
+        exchange_rate: payload.exchange_rate,
+        subtotal: payload.subtotal,
+        discount_total: payload.discount_total,
+        coupon_code: payload.coupon_code || null,
+        vat_total: payload.vat_total,
+        delivery_cost: payload.delivery_cost || 0,
+        grand_total: payload.final_total || payload.grand_total,
+        grand_total_base: payload.final_total_base || payload.grand_total_base,
+        payment_status: payload.payment_status,
+        delivery: payload.delivery || false,
+        delivery_address: payload.delivery_address || null,
+        delivery_location: payload.delivery_location || null,
+        contact_phone: payload.contact_phone || null,
+        contact_email: payload.contact_email || null,
+        notes: payload.notes || null,
+      })
+      .select()
+      .single();
+    if (saleErr) {
+      // Concurrent retry won the race to insert this client_sale_id.
+      if (saleErr.code === "23505" && payload.client_sale_id) {
+        const { data: existing } = await supabase
+          .from("sales")
+          .select("*")
+          .eq("client_sale_id", payload.client_sale_id)
+          .maybeSingle();
+        if (!existing) throw saleErr;
+        sale = existing;
+        resumed = true;
+      } else {
+        throw saleErr;
+      }
+    } else {
+      sale = inserted;
+    }
+  }
+  const saleNumber = sale.sale_number;
+
+  // Insert items/payments only if a previous (partial) attempt didn't
+  // already — the stock trigger fires per sale_item row, so re-inserting
+  // would double-deduct stock.
+  const { count: itemCount } = await supabase
     .from("sale_items")
-    .insert(payload.items.map((it) => ({ ...it, sale_id: sale.id })));
-  if (itemsErr) throw itemsErr;
+    .select("id", { count: "exact", head: true })
+    .eq("sale_id", sale.id);
+  if (!itemCount) {
+    const { error: itemsErr } = await supabase
+      .from("sale_items")
+      .insert(payload.items.map((it) => ({ ...it, sale_id: sale.id })));
+    if (itemsErr) throw itemsErr;
+  }
 
-  const { error: paymentsErr } = await supabase.from("payments").insert(
-    payload.payments.map((p) => ({
-      ...p,
-      sale_id: sale.id,
-      received_by: STATE.appUser.id,
-    })),
-  );
-  if (paymentsErr) throw paymentsErr;
+  const { count: paymentCount } = await supabase
+    .from("payments")
+    .select("id", { count: "exact", head: true })
+    .eq("sale_id", sale.id);
+  if (!paymentCount) {
+    const { error: paymentsErr } = await supabase.from("payments").insert(
+      payload.payments.map((p) => ({
+        ...p,
+        sale_id: sale.id,
+        received_by: STATE.appUser.id,
+      })),
+    );
+    if (paymentsErr) throw paymentsErr;
+  }
 
-  // Audit log
-  logAuditAction({
+  // Audit log (skipped on idempotent resume — already recorded)
+  if (!resumed) logAuditAction({
     action: "create",
     entityType: "sale",
     entityId: sale.id,
@@ -1180,6 +1232,15 @@ export async function submitSaleToSupabase(payload) {
   // submitted to URA when you press "Submit" on the EFRIS tab (or
   // automatically once you enable live mode) — see uganda-pos-view-efris.js ----
   try {
+    // Idempotent resume: don't stage a second fiscal invoice for a sale
+    // whose first attempt already staged one.
+    const { data: existingEfris } = await supabase
+      .from("efris_invoices")
+      .select("id")
+      .eq("sale_id", sale.id)
+      .limit(1)
+      .maybeSingle();
+    if (!existingEfris) {
     const { data: fiscalNoData } = await supabase.rpc(
       "next_fiscal_invoice_number",
     );
@@ -1217,11 +1278,13 @@ export async function submitSaleToSupabase(payload) {
         .from("efris_queue")
         .insert({ efris_invoice_id: efrisInvoice.id, status: "pending" });
     }
+    }
   } catch (e) {
     console.warn("EFRIS staging failed (sale still recorded):", e);
   }
 
   await refreshProducts();
+  if (!resumed) {
   // In-app notification: sale completed
   createNotification({
     title: "Sale completed",
@@ -1240,6 +1303,7 @@ export async function submitSaleToSupabase(payload) {
       }).catch(() => {});
     }
   } catch (_) {}
+  }
   return sale;
 }
 

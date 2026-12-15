@@ -1173,8 +1173,21 @@ export function offlineQueueCount() {
 }
 
 export async function flushOfflineQueue(insertSaleFn) {
-  const list = JSON.parse(localStorage.getItem(OFFLINE_KEY) || "[]");
+  let list = JSON.parse(localStorage.getItem(OFFLINE_KEY) || "[]");
   if (!list.length) return;
+  // Idempotency (v20): payloads queued before client_sale_id existed get
+  // one now, persisted BEFORE any submit attempt, so every retry of the
+  // same payload carries the same id and submitSaleToSupabase resumes
+  // instead of duplicating the sale/stock/EFRIS staging.
+  let assignedIds = false;
+  list = list.map((p) => {
+    if (p && !p.client_sale_id && typeof crypto !== "undefined" && crypto.randomUUID) {
+      assignedIds = true;
+      return { ...p, client_sale_id: crypto.randomUUID() };
+    }
+    return p;
+  });
+  if (assignedIds) localStorage.setItem(OFFLINE_KEY, JSON.stringify(list));
   const remaining = [];
   let synced = 0;
   for (const payload of list) {

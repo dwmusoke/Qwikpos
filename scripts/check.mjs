@@ -200,5 +200,22 @@ for (const jf of ["uganda-pos-manifest.json", "package.json"]) {
   ok(valid, `${jf} parses`);
 }
 
+// 8. No tenant-wide RLS policy anti-pattern in NEW migrations:
+//    `business_id in (select id from businesses)` matches EVERY tenant
+//    (shipped in v8c for stock_movements; superseded by v19's policy).
+//    Historical migration files are frozen, so only v19+ files are scanned.
+//    Comment lines ignored.
+const rlsOffenders = [];
+if (fs.existsSync(migDir)) {
+  for (const f of migrations.filter((x) => x >= "20260102080000")) {
+    const lines = read(path.join("supabase", "migrations", f)).split("\n");
+    lines.forEach((ln, i) => {
+      if (ln.trim().startsWith("--")) return;
+      if (/select id from businesses\s*\)/.test(ln)) rlsOffenders.push(`${f}:${i + 1}`);
+    });
+  }
+}
+ok(rlsOffenders.length === 0, "No tenant-wide RLS anti-pattern in migrations", rlsOffenders.join(", "));
+
 console.log(failures.length === 0 ? "\nAll checks passed." : `\n${failures.length} check(s) FAILED.`);
 process.exit(failures.length === 0 ? 0 : 1);

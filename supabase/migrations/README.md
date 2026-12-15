@@ -75,4 +75,6 @@ same result, nothing tracks what has been applied.
 | `uganda-pos-schema-v16-platform-settings-rls.sql` | `20260102050000_v16_platform_settings_rls.sql` |
 | *(new)* plan-limit enforcement | `20260102060000_v17_plan_limits.sql` |
 | *(new)* sale-item cost snapshot | `20260102070000_v18_sale_item_cost_snapshot.sql` |
+| *(new)* tenant isolation: stock_movements RLS + RPC guards + indexes | `20260102080000_v19_tenant_isolation_rpc_guards_indexes.sql` |
+| *(new)* idempotent offline sales (`sales.client_sale_id`) | `20260102090000_v20_sale_client_id.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |
