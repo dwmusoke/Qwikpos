@@ -111,6 +111,13 @@ async function onSubmit(e) {
   const { data, error } = await supabase.auth.signUp({
     email: payload.email,
     password,
+    options: {
+      // Confirmation link must land back on the deployed app (this URL
+      // must be in Supabase Dashboard -> Authentication -> URL
+      // Configuration -> Additional Redirect URLs; see README §1).
+      // Without it, confirmation uses the dashboard Site URL only.
+      emailRedirectTo: window.location.origin + "/app.html",
+    },
   });
   if (error) {
     errEl.textContent = error.message;

@@ -77,4 +77,5 @@ same result, nothing tracks what has been applied.
 | *(new)* sale-item cost snapshot | `20260102070000_v18_sale_item_cost_snapshot.sql` |
 | *(new)* tenant isolation: stock_movements RLS + RPC guards + indexes | `20260102080000_v19_tenant_isolation_rpc_guards_indexes.sql` |
 | *(new)* idempotent offline sales (`sales.client_sale_id`) | `20260102090000_v20_sale_client_id.sql` |
+| *(new)* returns: phantom column + invoice_type check + atomic restock RPC | `20260102100000_v21_returns_atomic_restock.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |

@@ -50,17 +50,25 @@ included — no build tools, no framework, just static files +
 ## 1. Create your Supabase project
 
 1. Go to [supabase.com](https://supabase.com) → New Project (free tier is enough to start).
-2. Apply the schema from `supabase/migrations/` (30 migrations, applied in
+2. Apply the schema from `supabase/migrations/` (34 migrations, applied in
    filename order: base schema → billing → v2 (live EFRIS credentials,
-   expenses, quotations, RLS — see §9/§13) → … → v17 plan-limit enforcement).
+   expenses, quotations, RLS — see §9/§13) → … → v21 returns/atomic restock).
    - **With the Supabase CLI:** `supabase link --project-ref YOUR-PROJECT-REF` then `supabase db push`.
    - **Without the CLI:** run each file in `supabase/migrations/` in order in the SQL Editor.
    - **Existing project** (schema applied manually before migrations existed):
      record them as applied instead of re-running — `supabase migration repair --status applied <versions…>`
-     (see `supabase/migrations/README.md`). New migrations only (v16/v17 onwards) still need running.
+     (see `supabase/migrations/README.md`). New migrations only (v16 onwards) still need running.
    - Skip `supabase/seed.sql` for a real multi-vendor deployment — vendors create their own
      business by signing up in the app. It's only useful if you want one demo/manual business.
-3. Go to **Project Settings → API** and copy your **Project URL** and **anon public key**.
+3. **Dashboard auth settings** (not codified in this repo — set once in
+   Supabase Dashboard → Authentication → URL Configuration):
+   - **Site URL:** your production origin (e.g. `https://qwickpos.netlify.app`)
+   - **Additional Redirect URLs:** `<your-origin>/app.html` — signup confirmation
+     and password-reset links land there (the app passes it as `emailRedirectTo`/
+     `redirectTo`; without the allowlist entry they fall back to Site URL only)
+   - Leave **Confirm email** enabled. For production mail volume configure custom
+     SMTP (Project Settings → Auth → SMTP); the built-in sender is rate-limited.
+4. Go to **Project Settings → API** and copy your **Project URL** and **anon public key**.
 
 ## 2. Connect the app to your project
 

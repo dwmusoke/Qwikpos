@@ -4,7 +4,7 @@
 // =====================================================================
 import {
   supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal,
-  fmtMoney, fmtDate, sanitizeCsvValue, refreshProducts, stockFor,
+  fmtMoney, fmtDate, sanitizeCsvValue, refreshProducts,
   makePaginationState, paginationHtml, wirePagination,
   printHtml, printThermalReceipt, thermalReceiptHtml, receiptHtml, emptyStateHtml,
   buildEfrisCreditDebitPayload,
@@ -274,16 +274,13 @@ async function renderReturnsTab(body) {
     qsa('[data-approve-ret]', body).forEach((btn) => btn.addEventListener('click', async () => {
       if (!confirm('Approve this return? Stock will be restored.')) return;
       const ret = retList.find((x) => x.id === btn.dataset.approveRet);
-      // Restore stock for each item
-      for (const item of (ret.items || [])) {
-        if (item.product_id && STATE.branch) {
-          const current = stockFor(item.product_id);
-          await supabase.from('product_stock').upsert({ product_id: item.product_id, branch_id: STATE.branch.id, quantity: current + Number(item.quantity || 0) });
-          STATE.stockByProduct[item.product_id] = current + Number(item.quantity || 0);
-          await supabase.from('stock_movements').insert({ business_id: STATE.business.id, branch_id: STATE.branch.id, product_id: item.product_id, type: 'return', quantity: item.quantity, notes: `Return ${ret.return_number}` });
-        }
-      }
-      await supabase.from('sales_returns').update({ status: 'completed' }).eq('id', ret.id);
+      // Atomic restock via RPC (v21): locks the return row, restores to
+      // the ORIGINAL sale's branch, completes in one transaction, and
+      // errors if already completed. Replaces the client read-modify-
+      // write upsert that raced and restocked the approver's branch.
+      const { error: rpcErr } = await supabase.rpc('complete_sale_return', { p_return_id: ret.id });
+      if (rpcErr) { toast('Failed: ' + rpcErr.message, 'error'); return; }
+      await refreshProducts().catch(() => {});
 
       // Create EFRIS credit note if requested and live mode is on
       if (ret.efris_credit_note && STATE.business.efris_live_enabled && ret.sale_id) {
