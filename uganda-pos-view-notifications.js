@@ -2,7 +2,7 @@
 // QWICKPOS — NOTIFICATIONS VIEW
 // Full notification inbox with filtering, read/unread, and actions
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -20,6 +20,7 @@ import {
 } from "./uganda-pos-core.js";
 
 let _notifFilter = "all";
+const notifPState = makePaginationState(25);
 let _notifPrefs = {};
 
 function loadNotifPrefs() {
@@ -84,6 +85,7 @@ export async function renderNotifications(root) {
   qsa("[data-filter]", root).forEach((btn) => {
     btn.addEventListener("click", () => {
       _notifFilter = btn.dataset.filter;
+      notifPState.page = 0;
       qsa("[data-filter]", root).forEach((b) =>
         b.classList.toggle("active", b.dataset.filter === _notifFilter),
       );
@@ -159,6 +161,11 @@ function renderNotifList() {
   else if (_notifFilter !== "all")
     list = list.filter((n) => n.type === _notifFilter);
 
+  notifPState.total = list.length;
+  while (notifPState.page > 0 && notifPState.page * notifPState.pageSize >= list.length) notifPState.page--;
+  notifPState.hasMore = (notifPState.page + 1) * notifPState.pageSize < list.length;
+  const pageList = list.slice(notifPState.page * notifPState.pageSize, (notifPState.page + 1) * notifPState.pageSize);
+
   if (!list.length) {
     const msg = list.length === 0 && STATE.notifications.length > 0
       ? "All notifications are snoozed or filtered out. Check Preferences."
@@ -180,7 +187,7 @@ function renderNotifList() {
 
   const priorityMap = { high: "🔴", medium: "🟡", low: "🟢" };
 
-  el.innerHTML = list
+  el.innerHTML = pageList
     .map(
       (n) => {
         const buttons = (n.action_buttons || [])
@@ -209,8 +216,9 @@ function renderNotifList() {
     </div>
   `;
       })
-    .join("");
+    .join("") + (list.length ? paginationHtml(notifPState) : "");
 
+  wirePagination(notifPState, renderNotifList);
   el.querySelectorAll(".notif-full-item").forEach((item) => {
     item.addEventListener("click", async (e) => {
       if (e.target.closest("[data-notif-action]")) return;

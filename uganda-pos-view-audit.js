@@ -2,7 +2,7 @@
 // QWICKPOS — AUDIT LOGS VIEW
 // Track every important action across the system
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -106,6 +106,7 @@ export async function renderAuditLogs(root) {
       root
         .querySelectorAll("#audit-tabs .chip")
         .forEach((c) => c.classList.toggle("active", c === btn));
+      auditPState.page = 0;
       renderAuditTab(allLogs);
     });
   });
@@ -127,11 +128,17 @@ function renderAuditTab(logs) {
   else if (activeTab === "by-entity") renderByEntity(logs, body);
 }
 
+const auditPState = makePaginationState(25);
+
 function renderLogList(logs, body) {
   if (!logs.length) {
     body.innerHTML = `<div class="card"><div class="empty-state">No audit logs found.</div></div>`;
     return;
   }
+  auditPState.total = logs.length;
+  while (auditPState.page > 0 && auditPState.page * auditPState.pageSize >= logs.length) auditPState.page--;
+  auditPState.hasMore = (auditPState.page + 1) * auditPState.pageSize < logs.length;
+  const pageLogs = logs.slice(auditPState.page * auditPState.pageSize, (auditPState.page + 1) * auditPState.pageSize);
   body.innerHTML = `
     <div class="card">
       <div class="table-wrap"><table>
@@ -139,7 +146,7 @@ function renderLogList(logs, body) {
           <th>Time</th><th>User</th><th>Action</th><th>Entity</th><th>Details</th>
         </tr></thead>
         <tbody>
-          ${logs
+          ${pageLogs
             .map(
               (l) => `
             <tr>
@@ -154,6 +161,7 @@ function renderLogList(logs, body) {
             .join("")}
         </tbody>
       </table></div>
+      ${paginationHtml(auditPState)}
     </div>
   `;
 
@@ -163,6 +171,7 @@ function renderLogList(logs, body) {
       if (log) showLogDetail(log);
     });
   });
+  wirePagination(auditPState, () => renderLogList(logs, body));
 }
 
 function renderByUser(logs, body) {

@@ -1,7 +1,7 @@
 // =====================================================================
 // QWICKPOS — CUSTOMERS (CRM) VIEW
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -18,6 +18,8 @@ import {
   tinValidationError,
 } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
+
+const custPState = makePaginationState(25);
 
 export async function renderCustomers(root) {
   root.innerHTML = `
@@ -50,10 +52,16 @@ function renderTable() {
       ${emptyStateHtml("👥", "No Customers Yet", "Add your first customer or import them from a CSV file to start tracking sales and statements.", "+ Add Customer", () => openCustomerModal())}
       <div style="text-align:center;margin-bottom:14px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('import-customers-btn')?.click()">📥 Import from CSV</button></div>
     </td></tr>`;
+    tbody.closest(".table-wrap")?.querySelector(".pagination-bar")?.remove();
     return;
   }
 
-  tbody.innerHTML = STATE.customers
+  custPState.total = STATE.customers.length;
+  while (custPState.page > 0 && custPState.page * custPState.pageSize >= STATE.customers.length) custPState.page--;
+  custPState.hasMore = (custPState.page + 1) * custPState.pageSize < STATE.customers.length;
+  const pageCustomers = STATE.customers.slice(custPState.page * custPState.pageSize, (custPState.page + 1) * custPState.pageSize);
+
+  tbody.innerHTML = pageCustomers
     .map(
       (c) => `
     <tr>
@@ -99,6 +107,10 @@ function renderTable() {
     await refreshCustomers();
     renderTable();
   }));
+  const tableWrap = tbody.closest(".table-wrap");
+  tableWrap?.querySelector(".pagination-bar")?.remove();
+  tableWrap?.insertAdjacentHTML("afterend", paginationHtml(custPState));
+  wirePagination(custPState, renderTable);
 }
 
 function openCustomerModal(customerId) {

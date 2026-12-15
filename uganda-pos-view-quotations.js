@@ -8,7 +8,7 @@
 // and EFRIS staging both fire exactly like any other checkout), then
 // links the original quotation to it via converted_sale_id.
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, uid, fmtMoneyRaw, fmtMoney,
 } from './uganda-pos-core.js';
 import { submitSaleToSupabase, printableModal } from './uganda-pos-view-pos.js';
@@ -71,12 +71,21 @@ export async function renderQuotations(root) {
     </div>
   `;
 
+  const qPState = makePaginationState(25);
   const renderRows = () => {
     const list = quoteFilter === 'all' ? quotations : quotations.filter((q) => bucket(q) === quoteFilter);
     const tbody = $('quotes-table-body');
-    if (!list.length) { tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No quotations in this filter.</div></td></tr>`; return; }
+  qPState.total = list.length;
+  while (qPState.page > 0 && qPState.page * qPState.pageSize >= list.length) qPState.page--;
+  qPState.hasMore = (qPState.page + 1) * qPState.pageSize < list.length;
+    const pageList = list.slice(qPState.page * qPState.pageSize, (qPState.page + 1) * qPState.pageSize);
+    if (!list.length) {
+      tbody.closest(".table-wrap")?.querySelector(".pagination-bar")?.remove();
+      tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No quotations in this filter.</div></td></tr>`;
+      return;
+    }
 
-    tbody.innerHTML = list.map((q) => {
+    tbody.innerHTML = pageList.map((q) => {
       const b = bucket(q);
       return `
       <tr>
@@ -114,6 +123,10 @@ export async function renderQuotations(root) {
     qsa('[data-print]', tbody).forEach((b) => b.addEventListener('click', () => printQuotation(b.dataset.print)));
     qsa('[data-convert]', tbody).forEach((b) => b.addEventListener('click', () => openConvertModal(quotations.find((q) => q.id === b.dataset.convert))));
     qsa('[data-void]', tbody).forEach((b) => b.addEventListener('click', () => voidQuotation(b.dataset.void, root)));
+    const tableWrap = tbody.closest(".table-wrap");
+    tableWrap?.querySelector(".pagination-bar")?.remove();
+    tableWrap?.insertAdjacentHTML("afterend", paginationHtml(qPState));
+    wirePagination(qPState, renderRows);
   };
 
   renderRows();

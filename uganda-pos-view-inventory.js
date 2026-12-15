@@ -2,7 +2,7 @@
 // QWICKPOS — INVENTORY VIEW (v2)
 // Full inventory management: products, stock, transfers, imports, counts
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -103,6 +103,8 @@ export async function renderInventory(root) {
 // ---------------------------------------------------------------------
 // PRODUCTS TAB
 // ---------------------------------------------------------------------
+const invPState = makePaginationState(25);
+
 function renderProductsTab(el) {
   el.innerHTML = `
     <div class="flex gap" style="margin-bottom:14px;flex-wrap:wrap">
@@ -129,6 +131,7 @@ function renderProductsTab(el) {
   renderProductTable();
   $("inv-search")?.addEventListener("input", (e) => {
     invSearch = e.target.value.toLowerCase();
+    invPState.page = 0;
     renderProductTable();
   });
   $("add-product-btn")?.addEventListener("click", () => openProductModal());
@@ -153,7 +156,13 @@ function renderProductTable() {
     );
   }
 
+  invPState.total = list.length;
+  while (invPState.page > 0 && invPState.page * invPState.pageSize >= list.length) invPState.page--;
+  invPState.hasMore = (invPState.page + 1) * invPState.pageSize < list.length;
+  const pageList = list.slice(invPState.page * invPState.pageSize, (invPState.page + 1) * invPState.pageSize);
+
   if (!list.length) {
+    tbody.closest(".table-wrap")?.querySelector(".pagination-bar")?.remove();
     const colSpan = STATE.business.efris_live_enabled ? 11 : 10;
     tbody.innerHTML = `<tr><td colspan="${colSpan}"><div class="empty-state">No products yet. Click "Add Product" or "Import CSV" to get started.</div></td></tr>`;
     return;
@@ -161,7 +170,7 @@ function renderProductTable() {
 
   const efrisOn = STATE.business.efris_live_enabled;
 
-  tbody.innerHTML = list
+  tbody.innerHTML = pageList
     .map((p) => {
       const cat = STATE.categories.find((c) => c.id === p.category_id);
       const stock = stockFor(p.id);
@@ -195,6 +204,11 @@ function renderProductTable() {
       </tr>`;
     })
     .join("");
+
+  const tableWrap = tbody.closest(".table-wrap");
+  tableWrap?.querySelector(".pagination-bar")?.remove();
+  tableWrap?.insertAdjacentHTML("afterend", paginationHtml(invPState));
+  wirePagination(invPState, renderProductTable);
 
   qsa("[data-edit]", tbody).forEach((b) =>
     b.addEventListener("click", () => openProductModal(b.dataset.edit)),

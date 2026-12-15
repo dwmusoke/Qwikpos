@@ -2,7 +2,7 @@
 // QWICKPOS — HRM MODULE
 // Employees, Departments, Attendance, Leave, Payroll
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -102,6 +102,8 @@ function renderHrmTab() {
   else if (activeTab === "settings") renderHrmSettings(body);
 }
 
+const empPState = makePaginationState(25);
+
 function renderEmployees(body) {
   const active = employeesCache.filter((e) => e.status === "active").length;
   const onLeave = employeesCache.filter((e) => e.status === "on_leave").length;
@@ -111,6 +113,11 @@ function renderEmployees(body) {
   const totalSalary = employeesCache
     .filter((e) => e.status === "active")
     .reduce((a, e) => a + Number(e.salary || 0), 0);
+
+  empPState.total = employeesCache.length;
+  while (empPState.page > 0 && empPState.page * empPState.pageSize >= employeesCache.length) empPState.page--;
+  empPState.hasMore = (empPState.page + 1) * empPState.pageSize < employeesCache.length;
+  const pageEmployees = employeesCache.slice(empPState.page * empPState.pageSize, (empPState.page + 1) * empPState.pageSize);
 
   body.innerHTML = `
     <div class="kpi-grid" style="margin-bottom:16px;">
@@ -130,7 +137,7 @@ function renderEmployees(body) {
         <div class="table-wrap"><table>
           <thead><tr><th>Name</th><th>Employee #</th><th>Department</th><th>Designation</th><th>Status</th><th>Salary</th><th>Actions</th></tr></thead>
           <tbody>
-            ${employeesCache
+            ${pageEmployees
               .map((e) => {
                 const dept = departmentsCache.find(
                   (d) => d.id === e.department_id,
@@ -155,6 +162,7 @@ function renderEmployees(body) {
               .join("")}
           </tbody>
         </table></div>
+        ${paginationHtml(empPState)}
       `
           : '<div class="empty-state">No employees yet. Add your first team member.</div>'
       }
@@ -174,6 +182,7 @@ function renderEmployees(body) {
       if (emp) showEmployeeDetail(emp);
     });
   });
+  wirePagination(empPState, () => renderEmployees(body));
 }
 
 function renderDepartments(body) {

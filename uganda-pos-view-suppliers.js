@@ -2,7 +2,7 @@
 // QWICKPOS — SUPPLIERS VIEW (v2)
 // Supplier management with ledger, PO history, payments
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -58,6 +58,8 @@ export async function renderSuppliers(root) {
 // ---------------------------------------------------------------------
 // SUPPLIER LIST TAB
 // ---------------------------------------------------------------------
+const supPState = makePaginationState(25);
+
 function renderSupListTab(el) {
   el.innerHTML = `
     <div class="flex gap" style="margin-bottom:14px">
@@ -89,11 +91,17 @@ async function renderSupTable() {
   });
 
   if (!STATE.suppliers.length) {
+    tbody.closest(".table-wrap")?.querySelector(".pagination-bar")?.remove();
     tbody.innerHTML = `<tr><td colspan="8">${emptyStateHtml("🚚", "No Suppliers Yet", "Add your first supplier to start tracking purchase orders and supplier payments.", "+ Add Supplier", () => { document.querySelector('[data-route="suppliers"]')?.click(); setTimeout(() => openSupplierModal(), 100); })}</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = STATE.suppliers
+  supPState.total = STATE.suppliers.length;
+  while (supPState.page > 0 && supPState.page * supPState.pageSize >= STATE.suppliers.length) supPState.page--;
+  supPState.hasMore = (supPState.page + 1) * supPState.pageSize < STATE.suppliers.length;
+  const pageSuppliers = STATE.suppliers.slice(supPState.page * supPState.pageSize, (supPState.page + 1) * supPState.pageSize);
+
+  tbody.innerHTML = pageSuppliers
     .map(
       (s) => `
     <tr>
@@ -145,6 +153,10 @@ async function renderSupTable() {
     await refreshSuppliers();
     renderSupTable();
   }));
+  const tableWrap = tbody.closest(".table-wrap");
+  tableWrap?.querySelector(".pagination-bar")?.remove();
+  tableWrap?.insertAdjacentHTML("afterend", paginationHtml(supPState));
+  wirePagination(supPState, renderSupTable);
 }
 
 function openSupplierModal(supplierId) {

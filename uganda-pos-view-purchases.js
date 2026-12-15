@@ -2,7 +2,7 @@
 // QWICKPOS — PURCHASES MODULE
 // Purchase Orders, New PO, Purchase Requests, Purchase Returns
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -84,6 +84,7 @@ async function renderPOListTab(body) {
     received: "badge-green",
     cancelled: "badge-red",
   };
+  const poPState = makePaginationState(25);
 
   body.innerHTML = `
     <div class="card">
@@ -106,8 +107,8 @@ async function renderPOListTab(body) {
 
   renderPORows();
 
-  $("po-search").addEventListener("input", () => renderPORows());
-  $("po-status-filter").addEventListener("change", () => renderPORows());
+  $("po-search").addEventListener("input", () => { poPState.page = 0; renderPORows(); });
+  $("po-status-filter").addEventListener("change", () => { poPState.page = 0; renderPORows(); });
   $("po-new-btn").addEventListener("click", () => openNewPOModal());
 
   function renderPORows() {
@@ -118,13 +119,18 @@ async function renderPOListTab(body) {
       list = list.filter((po) => po.po_number.toLowerCase().includes(search));
     if (statusFilter) list = list.filter((po) => po.status === statusFilter);
 
+  poPState.total = list.length;
+  while (poPState.page > 0 && poPState.page * poPState.pageSize >= list.length) poPState.page--;
+  poPState.hasMore = (poPState.page + 1) * poPState.pageSize < list.length;
+    const pageList = list.slice(poPState.page * poPState.pageSize, (poPState.page + 1) * poPState.pageSize);
+
     if (!list.length) {
       $("po-list-body").innerHTML =
         `<div class="card"><div class="empty-state">No purchase orders found.</div></div>`;
       return;
     }
 
-    $("po-list-body").innerHTML = list
+    $("po-list-body").innerHTML = pageList
       .map((po) => {
         const total = (po.items || []).reduce(
           (a, it) => a + Number(it.unit_cost) * Number(it.quantity),
@@ -168,8 +174,9 @@ async function renderPOListTab(body) {
         </div>
       `;
       })
-      .join("");
+      .join("") + paginationHtml(poPState);
 
+    wirePagination(poPState, renderPORows);
     qsa("[data-view-po]", $("po-list-body")).forEach((btn) =>
       btn.addEventListener("click", () =>
         viewPODetail(btn.dataset.viewPo, poList),

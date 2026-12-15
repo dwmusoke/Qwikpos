@@ -1,7 +1,8 @@
-import { supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, fmtMoney, fmtDate } from "./uganda-pos-core.js";
+import { makePaginationState, paginationHtml, wirePagination, supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, fmtMoney, fmtDate } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
 let orderFilter = "all";
+const oPState = makePaginationState(25);
 
 export async function renderOrders(root) {
   root.innerHTML = `
@@ -33,6 +34,7 @@ export async function renderOrders(root) {
   qsa("#order-filters .chip").forEach((btn) => {
     btn.addEventListener("click", () => {
       orderFilter = btn.dataset.filter;
+      oPState.page = 0;
       qsa("#order-filters .chip").forEach((c) => c.classList.toggle("active", c === btn));
       loadOrders();
     });
@@ -47,11 +49,17 @@ async function loadOrders() {
   const { data: orders } = await query;
 
   if (!orders || orders.length === 0) {
+    tbody.closest(".table-wrap")?.querySelector(".pagination-bar")?.remove();
     tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted);">No orders found</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = orders.map((o) => `
+  oPState.total = orders.length;
+  while (oPState.page > 0 && oPState.page * oPState.pageSize >= orders.length) oPState.page--;
+  oPState.hasMore = (oPState.page + 1) * oPState.pageSize < orders.length;
+  const pageOrders = orders.slice(oPState.page * oPState.pageSize, (oPState.page + 1) * oPState.pageSize);
+
+  tbody.innerHTML = pageOrders.map((o) => `
     <tr data-order-id="${o.id}">
       <td style="font-weight:700;font-family:var(--font-mono);">${escapeHtml(o.order_number || o.id.slice(0, 8))}</td>
       <td>${escapeHtml(o.customers?.name || "Walk-in")}</td>
@@ -84,6 +92,10 @@ async function loadOrders() {
       await loadOrders();
     });
   });
+  const tableWrap = tbody.closest(".table-wrap");
+  tableWrap?.querySelector(".pagination-bar")?.remove();
+  tableWrap?.insertAdjacentHTML("afterend", paginationHtml(oPState));
+  wirePagination(oPState, loadOrders);
 }
 
 function openOrderModal() {

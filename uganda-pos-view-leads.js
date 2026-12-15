@@ -2,7 +2,7 @@
 // QWICKPOS — LEAD MANAGEMENT (CRM) VIEW
 // Sales pipeline, lead tracking, follow-ups
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -170,17 +170,23 @@ function renderPipeline(body) {
   });
 }
 
+const leadPState = makePaginationState(25);
+
 function renderLeadList(body) {
   if (!leadsCache.length) {
     body.innerHTML = `<div class="card"><div class="empty-state">No leads yet.</div></div>`;
     return;
   }
+  leadPState.total = leadsCache.length;
+  while (leadPState.page > 0 && leadPState.page * leadPState.pageSize >= leadsCache.length) leadPState.page--;
+  leadPState.hasMore = (leadPState.page + 1) * leadPState.pageSize < leadsCache.length;
+  const pageLeads = leadsCache.slice(leadPState.page * leadPState.pageSize, (leadPState.page + 1) * leadPState.pageSize);
   body.innerHTML = `
     <div class="card">
       <div class="table-wrap"><table>
         <thead><tr><th>Name</th><th>Company</th><th>Source</th><th>Status</th><th>Priority</th><th>Value</th><th>Actions</th></tr></thead>
         <tbody>
-          ${leadsCache
+          ${pageLeads
             .map(
               (l) => `
             <tr>
@@ -200,6 +206,7 @@ function renderLeadList(body) {
             .join("")}
         </tbody>
       </table></div>
+      ${paginationHtml(leadPState)}
     </div>
   `;
 
@@ -215,6 +222,7 @@ function renderLeadList(body) {
       if (lead) showLeadDetail(lead);
     });
   });
+  wirePagination(leadPState, () => renderLeadList(body));
 }
 
 function renderBySource(body) {

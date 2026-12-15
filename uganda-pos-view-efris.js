@@ -10,7 +10,7 @@
 //   - Otherwise: a local simulation, useful for demos/training before you
 //     connect a provider.
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -25,6 +25,7 @@ import {
 } from "./uganda-pos-core.js";
 
 let efrisFilter = "all";
+const efrisPState = makePaginationState(25);
 
 export async function renderEfris(root) {
   root.innerHTML = `<div class="empty-state">Loading EFRIS queue…</div>`;
@@ -104,11 +105,16 @@ export async function renderEfris(root) {
         ? invoices
         : invoices.filter((i) => i.status === efrisFilter);
     const tbody = $("efris-table-body");
+    tbody.closest(".table-wrap")?.querySelector(".pagination-bar")?.remove();
+  efrisPState.total = list.length;
+  while (efrisPState.page > 0 && efrisPState.page * efrisPState.pageSize >= list.length) efrisPState.page--;
+  efrisPState.hasMore = (efrisPState.page + 1) * efrisPState.pageSize < list.length;
+    const pageList = list.slice(efrisPState.page * efrisPState.pageSize, (efrisPState.page + 1) * efrisPState.pageSize);
     if (!list.length) {
       tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">No EFRIS invoices in this filter.</div></td></tr>`;
       return;
     }
-    tbody.innerHTML = list
+    tbody.innerHTML = pageList
       .map(
         (inv) => `
       <tr>
@@ -159,12 +165,17 @@ export async function renderEfris(root) {
     qsa("[data-print]", tbody).forEach((b) =>
       b.addEventListener("click", () => printEfrisReceipt(invoices.find((i) => i.id === b.dataset.print))),
     );
+    const tableWrap = tbody.closest(".table-wrap");
+    tableWrap?.querySelector(".pagination-bar")?.remove();
+    tableWrap?.insertAdjacentHTML("afterend", paginationHtml(efrisPState));
+    wirePagination(efrisPState, renderRows);
   };
 
   renderRows();
   qsa(".chip", root).forEach((chip) =>
     chip.addEventListener("click", () => {
       efrisFilter = chip.dataset.filter;
+      efrisPState.page = 0;
       renderEfris(root);
     }),
   );

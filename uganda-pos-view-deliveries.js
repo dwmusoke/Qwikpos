@@ -2,7 +2,7 @@
 // QWICKPOS — DELIVERY MANAGEMENT VIEW
 // Track order deliveries, delivery persons, status updates
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -35,6 +35,8 @@ const STATUS_BADGES = {
   failed: "badge-red",
   returned: "badge-gray",
 };
+
+const delPState = makePaginationState(25);
 
 export async function renderDeliveries(root) {
   root.innerHTML = `<div class="empty-state">Loading deliveries…</div>`;
@@ -87,6 +89,7 @@ export async function renderDeliveries(root) {
   root.querySelectorAll("#del-tabs .chip").forEach((btn) => {
     btn.addEventListener("click", () => {
       activeTab = btn.dataset.tab;
+      delPState.page = 0;
       root
         .querySelectorAll("#del-tabs .chip")
         .forEach((c) => c.classList.toggle("active", c === btn));
@@ -119,6 +122,11 @@ function renderDelTab(deliveries) {
   else if (activeTab === "delivered")
     filtered = deliveries.filter((d) => d.status === "delivered");
 
+  delPState.total = filtered.length;
+  while (delPState.page > 0 && delPState.page * delPState.pageSize >= filtered.length) delPState.page--;
+  delPState.hasMore = (delPState.page + 1) * delPState.pageSize < filtered.length;
+  const pageFiltered = filtered.slice(delPState.page * delPState.pageSize, (delPState.page + 1) * delPState.pageSize);
+
   const stats = {
     pending: deliveries.filter((d) => d.status === "pending").length,
     in_transit: deliveries.filter((d) => d.status === "in_transit").length,
@@ -140,7 +148,7 @@ function renderDelTab(deliveries) {
         <div class="table-wrap"><table>
           <thead><tr><th>Delivery #</th><th>Status</th><th>Customer</th><th>Address</th><th>Assigned To</th><th>Est. Delivery</th><th>Actions</th></tr></thead>
           <tbody>
-            ${filtered
+            ${pageFiltered
               .map(
                 (d) => `
               <tr>
@@ -160,6 +168,7 @@ function renderDelTab(deliveries) {
               .join("")}
           </tbody>
         </table></div>
+        ${paginationHtml(delPState)}
       `
           : '<div class="empty-state">No deliveries found.</div>'
       }
@@ -178,6 +187,7 @@ function renderDelTab(deliveries) {
       if (d) showUpdateStatusModal(d);
     });
   });
+  wirePagination(delPState, () => renderDelTab(deliveries));
 }
 
 // ── DELIVERY PERSONS TAB ──────────────────────────────────────────────
