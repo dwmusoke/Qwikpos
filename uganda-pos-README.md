@@ -12,8 +12,9 @@ included — no build tools, no framework, just static files +
 
 | File | Purpose |
 |---|---|
-| `index.html` | **Deploy entry point** — public landing/marketing page served at `/` (Netlify/Vercel/etc. serve it automatically because of its name). Links into `app.html` and `sandbox.html`. |
-| `app.html` | The actual app shell (login, signup, sidebar/topbar layout) — the PWA `start_url` is `/app.html` (see `uganda-pos-manifest.json`); `_redirects` also maps `/app` here. |
+| `index.html` | **Deploy entry point** — public landing/marketing page served at `/` (Vercel/Netlify serve it automatically because of its name). Links into `app.html` and `sandbox.html`. |
+| `app.html` | The actual app shell (login, signup, sidebar/topbar layout) — the PWA `start_url` is `/app.html` (see `uganda-pos-manifest.json`); Vercel `cleanUrls` serves it at `/app` (Netlify fallback: `_redirects`). |
+| `vercel.json` | Vercel deployment config: `cleanUrls` + security headers/CSP (Vercel ignores Netlify's `_headers`/`_redirects` — kept for fallback only). Keep its CSP in sync with `_headers` (enforced by `npm test`). |
 | `sandbox.html` | Standalone EFRIS Sandbox API marketing/signup page (third-party vendors). Imports the shared Supabase config from `uganda-pos-core.js` (enforced by `npm test`). |
 | `uganda-pos-styles.css` | Full visual theme (light/dark) |
 | `uganda-pos-app.js` | Bootstrap: auth, router, sidebar wiring, subscription gating |
@@ -62,7 +63,7 @@ included — no build tools, no framework, just static files +
      business by signing up in the app. It's only useful if you want one demo/manual business.
 3. **Dashboard auth settings** (not codified in this repo — set once in
    Supabase Dashboard → Authentication → URL Configuration):
-   - **Site URL:** your production origin (e.g. `https://qwickpos.netlify.app`)
+   - **Site URL:** your production origin (e.g. `https://qwickpos.vercel.app`)
    - **Additional Redirect URLs:** `<your-origin>/app.html` — signup confirmation
      and password-reset links land there (the app passes it as `emailRedirectTo`/
      `redirectTo`; without the allowlist entry they fall back to Site URL only)
@@ -90,14 +91,20 @@ Because the app uses native ES modules, opening `app.html` directly as a
   to any static host — Netlify, Vercel, Cloudflare Pages, or GitHub Pages all work
   with zero configuration since there's no build step.
 
-**Netlify specifically:** drag-and-drop (or connect the repo to) the folder
-that directly contains `index.html` and all the `uganda-pos-*` files — that's
-this whole folder, as one flat directory, with no build command and no
-publish-directory subfolder needed (leave "Build command" blank and "Publish
-directory" as `.` / the repo root). Netlify serves `index.html` (landing page)
-automatically at `/`; `_redirects` maps `/app` → `app.html`, and every other
-file (`uganda-pos-core.js`, `uganda-pos-styles.css`, etc.) is loaded relative
-to `app.html`, so nothing else needs configuring.
+**Vercel (primary):** import the GitHub repo in the Vercel dashboard —
+Framework Preset **Other**, Root Directory `./`, empty Build Command,
+Output Directory `.` (the committed `vercel.json` already sets
+`cleanUrls` and the security headers; Vercel ignores the Netlify-only
+`_headers`/`_redirects`, which are kept here only as a fallback if you
+ever deploy to Netlify instead). `index.html` serves at `/`, `app.html`
+at `/app`, and every push to `master` auto-deploys. Note the app is a
+static build with config in `uganda-pos-core.js` — Vercel Environment
+Variables are **not** injected into it (no build step), so keep secrets
+out of Vercel env and continue managing Supabase/Flutterwave keys as
+described in §2/§6. Git-based deploys also mean gitignored files
+(`.ts-check/`, keys, `node_modules/`) are never published.
+**Netlify (fallback):** same settings work via drag-and-drop of this
+folder as one flat directory (no build command, publish `.`).
 
 Once deployed over HTTPS, anyone can open the link and click **"Start your
 14-day free trial"** to create their own business — no manual database work

@@ -217,5 +217,20 @@ if (fs.existsSync(migDir)) {
 }
 ok(rlsOffenders.length === 0, "No tenant-wide RLS anti-pattern in migrations", rlsOffenders.join(", "));
 
+// 9. Vercel deployment config (primary host): cleanUrls + same CSP as
+//    the Netlify _headers fallback (Vercel ignores _headers entirely).
+let vercelOk = false;
+let vercelDetail = "";
+try {
+  const vercel = JSON.parse(read("vercel.json"));
+  const cspHere = headers.match(/Content-Security-Policy:\s*(.+)/)?.[1]?.trim();
+  const vercelCsp = vercel.headers?.flatMap((h) => h.headers || []).find((h) => h.key === "Content-Security-Policy")?.value;
+  vercelOk = vercel.cleanUrls === true && !!cspHere && vercelCsp === cspHere;
+  if (!vercelOk) vercelDetail = `cleanUrls=${vercel.cleanUrls}, cspMatch=${vercelCsp === cspHere}`;
+} catch (e) {
+  vercelDetail = String(e.message).split("\n")[0];
+}
+ok(vercelOk, "vercel.json: cleanUrls + CSP in sync with _headers", vercelDetail);
+
 console.log(failures.length === 0 ? "\nAll checks passed." : `\n${failures.length} check(s) FAILED.`);
 process.exit(failures.length === 0 ? 0 : 1);
