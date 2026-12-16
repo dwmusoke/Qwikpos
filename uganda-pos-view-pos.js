@@ -1,7 +1,7 @@
 // =====================================================================
 // QWICKPOS — SELL (POS / CHECKOUT) VIEW
 // =====================================================================
-import {
+import { getReceiptShareLink, buildEscPosReceipt, sendEscPos,
   supabase,
   STATE,
   $,
@@ -1572,6 +1572,7 @@ export function printableModal(sale, opts = {}) {
     <div class="flex gap" style="margin-top:16px;flex-wrap:wrap;">
       <button class="btn btn-secondary btn-block" data-close-modal>Close</button>
       ${showSendSms ? `<button class="btn btn-secondary" id="send-sms-btn" title="Send receipt via SMS">📱 SMS</button>` : ""}
+      ${docLabel !== "QUOTATION" && sale.id ? `<button class="btn btn-secondary" id="receipt-share-btn" title="Copy a shareable link to this receipt">🔗 Copy receipt link</button>` : ""}
       <div class="field" style="min-width:160px;">
         <label style="font-size:11px;">Paper Size</label>
         <select id="thermal-paper-size" style="width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);">
@@ -1593,9 +1594,28 @@ export function printableModal(sale, opts = {}) {
             docLabel === "QUOTATION" ? "Quotation" : "Receipt",
           ),
         );
-        $("print-thermal-btn").addEventListener("click", () =>
-          printThermalReceipt(thermalReceiptHtml(sale, { ...opts, width: thermalWidth }), { width: thermalWidth, title: docLabel }),
-        );
+        $("print-thermal-btn").addEventListener("click", async () => {
+          if (localStorage.getItem("ugpos_printer_mode") === "escpos") {
+            try {
+              const bytes = buildEscPosReceipt(sale, STATE.business, { width: thermalWidth, kickDrawer: localStorage.getItem("ugpos_printer_kick") === "1" });
+              await sendEscPos(bytes);
+              toast("Sent to thermal printer", "success");
+              return;
+            } catch (e) {
+              toast("Direct print failed (" + e.message + ") — falling back to browser print", "error", 5000);
+            }
+          }
+          printThermalReceipt(thermalReceiptHtml(sale, { ...opts, width: thermalWidth }), { width: thermalWidth, title: docLabel });
+        });
+        $("receipt-share-btn")?.addEventListener("click", async () => {
+          try {
+            const link = await getReceiptShareLink(sale);
+            await navigator.clipboard.writeText(link);
+            toast("Receipt link copied — anyone with it can view this receipt", "success", 4000);
+          } catch (e) {
+            toast("Could not create receipt link: " + e.message, "error");
+          }
+        });
         if (showSendSms) {
           $("send-sms-btn")?.addEventListener("click", async () => {
             const btn = $("send-sms-btn");

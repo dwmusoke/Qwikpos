@@ -11,6 +11,8 @@ import {
   openModal,
   closeModal,
   fmtMoneyRaw,
+  buildEscPosReceipt,
+  sendEscPos,
 } from "./uganda-pos-core.js";
 
 const STORAGE_KEY_ALL = "ugpos_doc_templates";
@@ -191,6 +193,20 @@ export async function renderTemplateSettings(root) {
             .join("")}
         </div>
 
+        <div style="border-top:1px solid var(--border);margin-top:16px;padding-top:14px;">
+          <div class="card-title">🖨️ Thermal Printer (direct ESC/POS)</div>
+          <p class="help-text">Direct mode sends receipt bytes to a LAN thermal printer via the local print agent (see <code>print-agent/README.md</code>). Browser print remains the fallback when the agent is unreachable. These settings are per-device.</p>
+          <div class="field"><label>Print mode</label>
+            <select id="pr-mode">
+              <option value="browser">Browser print (default)</option>
+              <option value="escpos">Direct ESC/POS via agent</option>
+            </select></div>
+          <div class="field"><label>Print agent URL</label><input id="pr-agent" placeholder="http://127.0.0.1:9123" /></div>
+          <div class="field"><label>Printer IP (optional — overrides agent default)</label><input id="pr-ip" placeholder="192.168.1.50" /></div>
+          <div class="field"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="pr-kick" style="width:auto;" /> Kick cash drawer after print</label></div>
+          <button class="btn btn-secondary btn-sm" id="pr-test" type="button">Send test print</button>
+        </div>
+
         <button class="btn btn-primary btn-block" id="tpl-save" style="margin-top:16px;">💾 Save Template</button>
         <button class="btn btn-secondary btn-block" id="tpl-reset" style="margin-top:8px;">↩️ Reset to Default</button>
       </div>
@@ -271,6 +287,38 @@ export async function renderTemplateSettings(root) {
       renderTemplateSettings(root);
     }
   });
+
+  // Printer prefs (per-device localStorage; read by the POS thermal button)
+  {
+    const modeEl = $("pr-mode"), agentEl = $("pr-agent"), ipEl = $("pr-ip"), kickEl = $("pr-kick");
+    if (modeEl) modeEl.value = localStorage.getItem("ugpos_printer_mode") || "browser";
+    if (agentEl) agentEl.value = localStorage.getItem("ugpos_printer_agent") || "";
+    if (ipEl) ipEl.value = localStorage.getItem("ugpos_printer_ip") || "";
+    if (kickEl) kickEl.checked = localStorage.getItem("ugpos_printer_kick") === "1";
+    const persistPrinter = () => {
+      localStorage.setItem("ugpos_printer_mode", modeEl?.value || "browser");
+      localStorage.setItem("ugpos_printer_agent", agentEl?.value.trim() || "http://127.0.0.1:9123");
+      localStorage.setItem("ugpos_printer_ip", ipEl?.value.trim() || "");
+      localStorage.setItem("ugpos_printer_kick", kickEl?.checked ? "1" : "0");
+    };
+    [modeEl, agentEl, ipEl, kickEl].forEach((el) => el?.addEventListener("change", persistPrinter));
+    $("pr-test")?.addEventListener("click", async () => {
+      try {
+        const sample = {
+          sale_number: "TEST-00001",
+          created_at: new Date().toISOString(),
+          currency_code: STATE.business?.base_currency || "UGX",
+          grand_total_base: 4000, grand_total: 4000, vat_total: 610,
+          payments: [{ method: "cash", amount_base: 4000, amount: 4000 }],
+          sale_items: [{ product_name: "Test Item", quantity: 1, unit_price: 4000, line_total: 4000, vat_amount: 610 }],
+        };
+        await sendEscPos(buildEscPosReceipt(sample, STATE.business, { width: 80, kickDrawer: kickEl?.checked }));
+        toast("Test print sent to agent", "success");
+      } catch (e) {
+        toast("Test print failed: " + e.message + " — is the print agent running?", "error", 6000);
+      }
+    });
+  }
 
   // Test print
   $("tpl-test-print").addEventListener("click", () => {

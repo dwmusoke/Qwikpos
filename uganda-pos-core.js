@@ -310,6 +310,112 @@ export function statusBadgeHtml(status, size = "sm") {
   return `<span class="badge ${entry.cls}" style="${isSmall ? 'font-size:10px;padding:2px 7px;' : 'font-size:11px;padding:3px 10px;'}">${entry.icon} ${escapeHtml(status)}</span>`;
 }
 
+// ---------------------------------------------------------------------
+// RECEIPT SHARING + DIRECT ESC/POS PRINTING
+// ---------------------------------------------------------------------
+
+// Shareable public receipt URL (receipt.html?t=...). Token rows are
+// created here (RLS: own business); the public page reads via the
+// get_receipt_by_token RPC (v25) which exposes only receipt fields.
+export async function getReceiptShareLink(sale) {
+  if (!sale?.id) throw new Error("Sale not saved yet");
+  const { data: existing } = await supabase
+    .from("receipt_tokens")
+    .select("token")
+    .eq("sale_id", sale.id)
+    .maybeSingle();
+  let token = existing?.token;
+  if (!token) {
+    token = (crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "")).slice(0, 48);
+    const { error } = await supabase
+      .from("receipt_tokens")
+      .insert({ sale_id: sale.id, business_id: STATE.business.id, token });
+    if (error) throw error;
+  }
+  const base = window.location.pathname.replace(/[^/]+$/, "");
+  return `${window.location.origin}${base}receipt.html?t=${token}`;
+}
+
+// Plain-text ESC/POS receipt (42 cols @80mm, 32 @58mm) for direct LAN
+// printing via the print agent (print-agent/). Layout mirrors the
+// thermal HTML receipt; logos/QR images can't render in text mode
+// (FDN/anti-fake codes are printed as text when present).
+export function buildEscPosReceipt(sale, business, opts = {}) {
+  const width = opts.width === 58 ? 32 : 42;
+  const enc = new TextEncoder();
+  const bytes = [];
+  const push = (arr) => bytes.push(...arr);
+  const line = (s = "") => bytes.push(...enc.encode(String(s).slice(0, width) + "\n"));
+  const center = (s) => {
+    const t = String(s ?? "").slice(0, width);
+    line(" ".repeat(Math.max(0, Math.floor((width - t.length) / 2))) + t);
+  };
+  const row = (l, r) => {
+    const left = String(l), right = String(r);
+    const gap = Math.max(1, width - left.length - right.length);
+    line(left + " ".repeat(gap) + right);
+  };
+  const BOLD_ON = [0x1b, 0x45, 0x01], BOLD_OFF = [0x1b, 0x45, 0x00];
+  const ALIGN_C = [0x1b, 0x61, 0x01], ALIGN_L = [0x1b, 0x61, 0x00];
+  const code = opts.currencyCode || sale.currency_code || business?.base_currency || "UGX";
+  const money = (v) => fmtMoneyRaw(Number(v || 0), code);
+  const items = sale.sale_items || sale.items || [];
+
+  push(ALIGN_C);
+  if (business?.name) { push(BOLD_ON); center(business.name); push(BOLD_OFF); }
+  if (business?.address) center(business.address);
+  if (business?.phone) center(business.phone);
+  if (business?.tin) center(`TIN: ${business.tin}`);
+  line("-".repeat(width));
+  row(sale.sale_number || "", sale.created_at ? new Date(sale.created_at).toLocaleString("en-UG") : "");
+  push(ALIGN_L);
+  items.forEach((it) => {
+    const name = it.product_name || it.name || "Item";
+    const qty = Number(it.quantity ?? it.qty ?? 0);
+    const price = it.unit_price ?? it.price ?? 0;
+    const total = it.line_total ?? it.total ?? qty * Number(price);
+    line(name);
+    row(`  ${qty} x ${money(price)}`, money(total));
+  });
+  line("-".repeat(width));
+  const fx = Number(sale.exchange_rate || 1);
+  if (sale.subtotal != null) row("Subtotal", money(Number(sale.subtotal) * (code === (business?.base_currency || code) ? fx : 1)));
+  row("TOTAL", money(sale.grand_total_base ?? sale.grand_total));
+  if (sale.vat_total != null) row("VAT (incl)", money(Number(sale.vat_total) * fx));
+  (sale.payments || []).forEach((p) => row(`Paid (${p.method})`, money(p.amount_base ?? p.amount)));
+  const fdn = sale.fiscal_invoice_number || sale.efris?.fiscal_invoice_number;
+  if (fdn) {
+    line("");
+    line(`FDN: ${fdn}`);
+    const af = sale.antifake_code || sale.efris?.antifake_code;
+    if (af) line(`Anti-fake: ${af}`);
+  }
+  line("");
+  center("Thank you for your business!");
+  if (opts.kickDrawer) push([0x1b, 0x70, 0x00, 0x19, 0xfa]); // ESC p drawer kick
+  push([0x1d, 0x56, 0x42, 0x00]); // GS V full cut
+  return new Uint8Array(bytes);
+}
+
+// Sends raw ESC/POS bytes to the local print agent (print-agent/).
+// Agent URL/IP/kick prefs are per-device localStorage (set in
+// Settings -> Document Templates -> Thermal Printer).
+export async function sendEscPos(bytes) {
+  const agentUrl = (localStorage.getItem("ugpos_printer_agent") || "http://127.0.0.1:9123").replace(/\/$/, "");
+  let binary = "";
+  bytes.forEach((b) => { binary += String.fromCharCode(b); });
+  const body = { dataBase64: btoa(binary) };
+  const ip = localStorage.getItem("ugpos_printer_ip");
+  if (ip) body.ip = ip;
+  const res = await fetch(`${agentUrl}/print`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Print agent HTTP ${res.status}`);
+  return res.json().catch(() => ({ ok: true }));
+}
+
 export function printHtml(html, title = "Print") {
   const w = window.open("", "_blank");
   if (!w) { toast("Popup blocked. Allow popups to print.", "error", 4000); return; }

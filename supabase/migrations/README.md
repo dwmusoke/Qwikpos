@@ -81,4 +81,6 @@ same result, nothing tracks what has been applied.
 | *(new)* phantom columns (primary_phone, receipt_color) + audit UA param | `20260102110000_v22_phantom_columns_audit_ua.sql` |
 | *(new)* server-side sales/tax aggregation RPCs | `20260102120000_v23_server_aggregates.sql` |
 | *(new)* seed `ai_assistant` plan feature (Pro) | `20260102130000_v24_ai_plan_gate.sql` |
+| *(new)* receipt share tokens + public receipt RPC | `20260102140000_v25_receipt_share_links.sql` |
+| *(new)* sales.source + recurring invoice schedules | `20260102150000_v26_invoices_recurring.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |

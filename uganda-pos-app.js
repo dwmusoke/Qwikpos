@@ -98,6 +98,7 @@ const ROUTES = {
   products: { title: "Products", render: lazyRoute("./uganda-pos-view-products.js", "renderProductsModule") },
   inventory: { title: "Inventory", render: lazyRoute("./uganda-pos-view-inventory.js", "renderInventory") },
   sales: { title: "Sales", render: lazyRoute("./uganda-pos-view-sales.js", "renderSalesModule") },
+  invoices: { title: "Invoices", render: lazyRoute("./uganda-pos-view-invoices.js", "renderInvoices") },
   purchases: { title: "Purchases", render: lazyRoute("./uganda-pos-view-purchases.js", "renderPurchasesModule") },
   customers: { title: "Customers", render: lazyRoute("./uganda-pos-view-customers.js", "renderCustomers") },
   suppliers: { title: "Suppliers", render: lazyRoute("./uganda-pos-view-suppliers.js", "renderSuppliers") },

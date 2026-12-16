@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Receipt — Qwickpos</title>
+    <meta name="robots" content="noindex" />
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: #f1f3f5; color: #111827; padding: 20px 12px 40px; }
+      .wrap { max-width: 430px; margin: 0 auto; }
+      .receipt { background: #fff; border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.12); padding: 28px 24px; }
+      .center { text-align: center; }
+      .biz-name { font-size: 20px; font-weight: 800; }
+      .muted { color: #6b7280; font-size: 12.5px; }
+      .logo { max-height: 64px; margin: 0 auto 8px; display: block; }
+      hr.divider { border: none; border-top: 1px dashed #d1d5db; margin: 14px 0; }
+      table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+      th { text-align: left; color: #6b7280; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 6px 2px; border-bottom: 1px solid #e5e7eb; }
+      td { padding: 7px 2px; border-bottom: 1px solid #f3f4f6; vertical-align: top; }
+      .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .totals td { border-bottom: none; padding: 3px 2px; }
+      .grand td { font-size: 16px; font-weight: 800; border-top: 2px solid #111827; }
+      .efris { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px; margin-top: 16px; }
+      .efris img { display: block; margin: 8px auto 0; }
+      .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #eef2ff; color: #3730a3; }
+      .badge.green { background: #dcfce7; color: #166534; }
+      .badge.yellow { background: #fef9c3; color: #854d0e; }
+      .actions { display: flex; gap: 8px; margin-top: 16px; }
+      .actions button { flex: 1; padding: 11px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; font-weight: 600; cursor: pointer; }
+      .actions button.primary { background: #0f6b4a; border-color: #0f6b4a; color: #fff; }
+      .state { text-align: center; padding: 60px 20px; color: #6b7280; }
+      .state .big { font-size: 44px; display: block; margin-bottom: 10px; }
+      @media print { body { background: #fff; padding: 0; } .receipt { box-shadow: none; border-radius: 0; } .actions { display: none; } }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div id="root"><div class="state"><span class="big">🧾</span>Loading receipt…</div></div>
+    </div>
+
+    <script type="module">
+      import { SUPABASE_URL, SUPABASE_ANON_KEY, escapeHtml, fmtMoneyRaw } from "./uganda-pos-core.js";
+
+      const root = document.getElementById("root");
+      const token = new URLSearchParams(location.search).get("t") || "";
+
+      function fail(msg) {
+        root.innerHTML = `<div class="receipt state"><span class="big">⚠️</span>${escapeHtml(msg)}<br><span class="muted">Shared receipt links stay valid unless the business revokes them.</span></div>`;
+      }
+
+      try {
+        if (!token) throw new Error("missing");
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_receipt_by_token`, {
+          method: "POST",
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ p_token: token }),
+        });
+        if (!res.ok) throw new Error("http " + res.status);
+        const data = await res.json();
+        if (!data?.sale) { fail("This receipt link is invalid or has been revoked."); throw new Error("notfound"); }
+
+        const { sale, items, payments, business, efris } = data;
+        const money = (v, code) => fmtMoneyRaw(Number(v || 0), code || sale.currency_code || "UGX");
+        const fx = Number(sale.exchange_rate || 1);
+        const isBase = (sale.currency_code || "UGX") === (business?.base_currency || sale.currency_code);
+        const toUnit = (v, code) => (code && !isBase ? Number(v || 0) : Number(v || 0) * fx);
+
+        const itemRows = (items || []).map((it) => `
+          <tr>
+            <td>${escapeHtml(it.product_name || "Item")}<br><span class="muted">${escapeHtml(it.quantity)} × ${money(it.unit_price, sale.currency_code)}</span></td>
+            <td class="num">${money(it.line_total, sale.currency_code)}</td>
+          </tr>`).join("");
+
+        const payRows = (payments || []).map((p) => `
+          <tr><td>Paid (${escapeHtml(p.method)})</td><td class="num">${money(p.amount_base ?? p.amount, business?.base_currency || p.currency_code)}</td></tr>`).join("");
+
+        const efrisHtml = efris?.fiscal_invoice_number ? `
+          <div class="efris">
+            <div class="center"><span class="badge ${efris.status === "accepted" ? "green" : "yellow"}">EFRIS ${escapeHtml(efris.status || "")}</span></div>
+            <table>
+              <tr><td>FDN</td><td class="num" style="font-weight:700;">${escapeHtml(efris.fiscal_invoice_number)}</td></tr>
+              ${efris.antifake_code ? `<tr><td>Anti-fake code</td><td class="num">${escapeHtml(efris.antifake_code)}</td></tr>` : ""}
+            </table>
+            <img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(efris.qr_code || efris.fiscal_invoice_number)}" alt="EFRIS verification QR" width="150" height="150" />
+            <p class="muted center" style="margin-top:6px;">Scan to verify this fiscal invoice with URA</p>
+          </div>` : "";
+
+        document.title = `Receipt ${sale.sale_number} — ${business?.name || "Qwickpos"}`;
+        root.innerHTML = `
+          <div class="receipt">
+            <div class="center">
+              ${business?.logo_url ? `<img class="logo" src="${escapeHtml(business.logo_url)}" alt="" />` : ""}
+              <div class="biz-name">${escapeHtml(business?.name || "")}</div>
+              ${business?.address ? `<div class="muted">${escapeHtml(business.address)}</div>` : ""}
+              ${business?.phone ? `<div class="muted">${escapeHtml(business.phone)}</div>` : ""}
+              ${business?.tin ? `<div class="muted">TIN: ${escapeHtml(business.tin)}</div>` : ""}
+            </div>
+            <hr class="divider" />
+            <table>
+              <tr><td>Invoice</td><td class="num" style="font-weight:700;">${escapeHtml(sale.sale_number || "")}</td></tr>
+              <tr><td>Date</td><td class="num">${escapeHtml(new Date(sale.created_at).toLocaleString("en-UG"))}</td></tr>
+              <tr><td>Status</td><td class="num"><span class="badge ${sale.payment_status === "paid" ? "green" : "yellow"}">${escapeHtml(sale.payment_status || "")}</span></td></tr>
+            </table>
+            <hr class="divider" />
+            <table>
+              <thead><tr><th>Item</th><th class="num">Amount</th></tr></thead>
+              <tbody>${itemRows}</tbody>
+            </table>
+            <table class="totals" style="margin-top:10px;">
+              ${sale.discount_total ? `<tr><td>Discount</td><td class="num">−${money(Number(sale.discount_total) * fx, business?.base_currency || sale.currency_code)}</td></tr>` : ""}
+              <tr><td>VAT (incl.)</td><td class="num">${money(Number(sale.vat_total || 0) * fx, business?.base_currency || sale.currency_code)}</td></tr>
+              ${payRows}
+              <tr class="grand"><td>TOTAL</td><td class="num">${money(sale.grand_total_base ?? sale.grand_total, sale.grand_total_base != null ? business?.base_currency || sale.currency_code : sale.currency_code)}</td></tr>
+            </table>
+            ${efrisHtml}
+            <p class="muted center" style="margin-top:16px;">Thank you for your business!</p>
+            <div class="actions">
+              <button class="primary" onclick="window.print()">Print / Save PDF</button>
+            </div>
+          </div>`;
+      } catch (e) {
+        if (root.querySelector(".state") && !root.innerHTML.includes("invalid")) {
+          fail("Could not load this receipt. Check the link and your connection, then try again.");
+        }
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

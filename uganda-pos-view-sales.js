@@ -2,7 +2,7 @@
 // QWICKPOS — SALES MODULE
 // List, Add New (POS), Sales Return
 // =====================================================================
-import {
+import { getReceiptShareLink,
   supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal,
   fmtMoney, fmtDate, sanitizeCsvValue, refreshProducts,
   makePaginationState, paginationHtml, wirePagination,
@@ -191,6 +191,7 @@ async function renderSalesListTab(body) {
         </div>
         <button class="btn btn-secondary" data-print-thermal="${sale.id}">🖨️ Thermal Print</button>
         <button class="btn btn-secondary" data-print-receipt="${sale.id}">🖨️ Print (A4)</button>
+        <button class="btn btn-secondary" id="sale-copy-link-btn">🔗 Copy receipt link</button>
         <button class="btn btn-secondary" data-download-csv="${sale.id}">📥 Download CSV</button>
         <button class="btn btn-secondary" data-close-modal>Close</button>
       </div>
@@ -212,6 +213,15 @@ async function renderSalesListTab(body) {
             width: thermalWidth,
           });
           printThermalReceipt(thermalHtml, { width: thermalWidth, title: `Receipt ${sale.sale_number}` });
+        });
+        document.getElementById("sale-copy-link-btn")?.addEventListener("click", async () => {
+          try {
+            const link = await getReceiptShareLink(sale);
+            await navigator.clipboard.writeText(link);
+            toast("Receipt link copied — anyone with it can view this receipt", "success", 4000);
+          } catch (e) {
+            toast("Could not create receipt link: " + e.message, "error");
+          }
         });
         const printBtn = document.querySelector("[data-print-receipt]");
         printBtn?.addEventListener("click", () => {
