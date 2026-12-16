@@ -22,6 +22,8 @@ export async function renderSalesModule(root) {
         ['list', '📋 Sales List'],
         ['add', '➕ Add New Sale'],
         ['returns', '↩️ Sales Returns'],
+        ['drafts', '🗂️ Drafts'],
+        ['import', '📥 Import Sales'],
       ].map(([k, l]) => `<button class="chip ${activeTab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}
     </div>
     <div id="sales-body"></div>
@@ -42,6 +44,8 @@ export async function renderSalesModule(root) {
     if (activeTab === 'list') await renderSalesListTab(body);
     else if (activeTab === 'add') { window.location.hash = '#pos'; activeTab = 'list'; renderTab(); }
     else if (activeTab === 'returns') await renderReturnsTab(body);
+    else if (activeTab === 'drafts') await renderDraftsTab(body);
+    else if (activeTab === 'import') await renderImportTab(body);
   }
 }
 
@@ -76,6 +80,7 @@ async function renderSalesListTab(body) {
     let query = supabase.from('sales').select('*, sale_items(*), payments(*), cashier:app_users!cashier_id(full_name), customer:customers(name)')
       .eq('business_id', STATE.business.id)
       .neq('status', 'voided')
+      .neq('status', 'held')
       .gte('created_at', `${from}T00:00:00`).lte('created_at', `${to}T23:59:59`)
       .order('created_at', { ascending: false });
     if (status) query = query.eq('payment_status', status);
@@ -88,6 +93,7 @@ async function renderSalesListTab(body) {
       let simpleQuery = supabase.from('sales').select('*')
         .eq('business_id', STATE.business.id)
         .neq('status', 'voided')
+      .neq('status', 'held')
         .gte('created_at', `${from}T00:00:00`).lte('created_at', `${to}T23:59:59`)
         .order('created_at', { ascending: false });
       if (status) simpleQuery = simpleQuery.eq('payment_status', status);
@@ -421,4 +427,252 @@ async function initiateReturn(saleId) {
       });
     }
   });
+}
+
+// ── HELD DRAFTS TAB (v29) ────────────────────────────────────────────
+async function renderDraftsTab(body) {
+  body.innerHTML = `<div class="empty-state">Loading drafts…</div>`;
+  const { data, error } = await supabase
+    .from('sales')
+    .select('*, sale_items(*), customers(name)')
+    .eq('business_id', STATE.business.id)
+    .eq('status', 'held')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  const drafts = data || [];
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-title">🗂️ Held Drafts (${drafts.length})</div>
+      <p class="help-text" style="margin-bottom:12px;">Carts parked from the POS with “Hold Sale”. Resuming loads the draft back into the till — stock is only deducted when the resumed sale is checked out.</p>
+      ${error ? `<div class="empty-state">Could not load drafts: ${escapeHtml(error.message)}</div>` : `
+      <div class="table-wrap"><table>
+        <thead><tr><th>Draft</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th></th></tr></thead>
+        <tbody>${drafts.length ? drafts.map((d) => `<tr>
+          <td><b>${escapeHtml(d.sale_number)}</b></td>
+          <td>${fmtDate(d.created_at)}</td>
+          <td>${escapeHtml(d.customers?.name || 'Walk-in')}</td>
+          <td>${(d.sale_items || []).length}</td>
+          <td>${fmtMoney(d.grand_total_base || d.grand_total || 0)}</td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-primary btn-sm" data-draft-resume="${d.id}">Resume at POS</button>
+            <button class="btn btn-ghost btn-sm" data-draft-delete="${d.id}">Delete</button>
+          </td></tr>`).join('') : `<tr><td colspan="6"><div class="empty-state">No held drafts. Park a cart from the POS with “Hold Sale”.</div></td></tr>`}</tbody>
+      </table></div>`}
+    </div>`;
+  qsa('[data-draft-resume]', body).forEach((btn) => btn.addEventListener('click', () => {
+    sessionStorage.setItem('ugpos_resume_held', btn.dataset.draftResume);
+    window.location.hash = '#pos';
+    if (window.location.hash === '#pos') {
+      // Already on the POS route hash — nudge the router by re-entering.
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    }
+  }));
+  qsa('[data-draft-delete]', body).forEach((btn) => btn.addEventListener('click', async () => {
+    if (!confirm('Delete this held draft?')) return;
+    const { error: delErr } = await supabase.from('sales').delete().eq('id', btn.dataset.draftDelete);
+    if (delErr) { toast('Delete failed: ' + delErr.message, 'error'); return; }
+    toast('Draft deleted', 'success');
+    renderDraftsTab(body);
+  }));
+}
+
+// ── IMPORT SALES TAB (v29) ───────────────────────────────────────────
+// Opening sales history from a previous system. Rows sharing a
+// sale_number become one multi-item sale. Imported sales carry
+// source='imported': the DB excludes them from stock deduction, GL
+// posting and operational balance sync (they are history, not new
+// transactions). Duplicate sale numbers are skipped.
+async function renderImportTab(body) {
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-title">📥 Import Opening Sales</div>
+      <p class="help-text" style="margin-bottom:12px;">
+        CSV columns: <b>sale_number</b> (required, unique), <b>date</b>, <b>customer_name</b>, <b>customer_phone</b>,
+        <b>sku</b> (or barcode / product_name), <b>qty</b>, <b>unit_price</b>, <b>method</b> (cash/mobile_money/bank/card/credit),
+        <b>payment_status</b> (paid/partial/credit/unpaid). One row per item — repeat the sale_number for multi-item sales.
+        Imported sales do <b>not</b> deduct stock or post to the GL.
+      </p>
+      <div class="flex gap" style="margin-bottom:14px;">
+        <button class="btn btn-secondary" id="imp-sample-btn">📄 Download Sample CSV</button>
+      </div>
+      <div class="field"><label>CSV File</label><input type="file" id="imp-file" accept=".csv,.tsv,.txt" /></div>
+      <button class="btn btn-primary btn-block" id="imp-run-btn" style="margin-top:14px;">Import Sales</button>
+      <div id="imp-result" style="margin-top:14px;"></div>
+    </div>`;
+
+  $('imp-sample-btn').addEventListener('click', () => {
+    const csv = 'sale_number,date,customer_name,customer_phone,sku,qty,unit_price,method,payment_status\n' +
+      'INV-1001,2026-11-02,Jane Customer,+256700111222,SUG1,2,4000,mobile_money,paid\n' +
+      'INV-1001,2026-11-02,Jane Customer,+256700111222,OIL2,1,10500,mobile_money,paid\n' +
+      'INV-1002,2026-11-03,,,,SUG1,5,4000,cash,paid\n';
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'import-sales-sample.csv'; a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  $('imp-run-btn').addEventListener('click', async () => {
+    const file = $('imp-file').files?.[0];
+    if (!file) { toast('Choose a CSV file first', 'error'); return; }
+    const btn = $('imp-run-btn');
+    btn.disabled = true;
+    const resultEl = $('imp-result');
+    try {
+      const text = await file.text();
+      const parsed = parseCsv(text);
+      if (!parsed.rows.length) throw new Error('No data rows found in the file.');
+      const { data: existing } = await supabase.from('sales').select('sale_number').eq('business_id', STATE.business.id).limit(10000);
+      const numbers = new Set((existing || []).map((s) => String(s.sale_number)));
+      const groups = new Map();
+      for (const row of parsed.rows) {
+        const num = String(row.sale_number || row.invoice || '').trim();
+        const key = num || `IMP-${Date.now()}-${groups.size}`;
+        if (!groups.has(key)) groups.set(key, { number: num || key, rows: [] });
+        groups.get(key).rows.push(row);
+      }
+      let imported = 0, skippedDup = 0, skippedItems = 0;
+      const errors = [];
+      const customerCache = new Map();
+      const findCustomer = async (name, phone) => {
+        const key = (phone || name || '').toLowerCase();
+        if (!key) return null;
+        if (customerCache.has(key)) return customerCache.get(key);
+        let cust = STATE.customers.find((c) => (phone && c.phone === phone) || (name && c.name.toLowerCase() === name.toLowerCase())) || null;
+        if (!cust && name) {
+          const { data: created, error } = await supabase.from('customers').insert({
+            business_id: STATE.business.id,
+            name,
+            phone: phone || null,
+          }).select().single();
+          if (!error) { cust = created; STATE.customers.push(created); }
+        }
+        customerCache.set(key, cust);
+        return cust;
+      };
+      const baseCcy = STATE.business.base_currency || 'UGX';
+      for (const group of groups.values()) {
+        if (numbers.has(String(group.number))) { skippedDup++; continue; }
+        const items = [];
+        let vatTotal = 0, subtotalNet = 0;
+        for (const row of group.rows) {
+          const sku = String(row.sku || '').trim();
+          const barcode = String(row.barcode || '').trim();
+          const pname = String(row.product_name || row.product || '').trim();
+          const product = STATE.products.find((p) => (sku && p.sku === sku) || (barcode && p.barcode === barcode) || (pname && p.name.toLowerCase() === pname.toLowerCase())) || null;
+          if (!product) { skippedItems++; continue; }
+          const qty = parseFloat(row.qty || row.quantity) || 1;
+          const unitPrice = parseFloat(row.unit_price) || Number(product.selling_price || 0);
+          const gross = qty * unitPrice;
+          const rate = Number(STATE.taxCategories.find((t) => t.code === (product.tax_category_code || 'VAT'))?.rate || 0);
+          const vat = Math.round((gross * rate / (100 + rate) + Number.EPSILON) * 100) / 100;
+          const net = Math.round((gross - vat) * 100) / 100;
+          vatTotal += vat;
+          subtotalNet += net;
+          items.push({
+            product_id: product.id,
+            product_name: product.name,
+            quantity: qty,
+            unit_price: unitPrice,
+            cost_price: Number(product.cost_price || 0),
+            discount: 0,
+            tax_category_code: product.tax_category_code || 'VAT',
+            vat_rate: rate,
+            vat_amount: vat,
+            line_total: net,
+          });
+        }
+        if (!items.length) { errors.push(`${group.number}: no matching products`); continue; }
+        const first = group.rows[0];
+        const customer = await findCustomer(String(first.customer_name || '').trim(), String(first.customer_phone || '').trim());
+        const rawMethod = String(first.method || first.payment_method || '').trim().toLowerCase();
+        const method = ['cash', 'mobile_money', 'bank', 'card', 'credit'].includes(rawMethod) ? rawMethod : 'cash';
+        let paymentStatus = String(first.payment_status || '').trim().toLowerCase();
+        if (!['paid', 'partial', 'credit', 'unpaid'].includes(paymentStatus)) paymentStatus = method === 'credit' ? 'credit' : 'paid';
+        const grand = Math.round((subtotalNet + vatTotal) * 100) / 100;
+        const dateStr = String(first.date || '').trim();
+        const createdAt = /^\d{4}-\d{2}-\d{2}/.test(dateStr) ? `${dateStr.slice(0, 10)}T12:00:00` : new Date().toISOString();
+        const { data: sale, error: saleErr } = await supabase.from('sales').insert({
+          business_id: STATE.business.id,
+          branch_id: STATE.branch?.id || null,
+          sale_number: String(group.number),
+          customer_id: customer?.id || null,
+          cashier_id: STATE.appUser.id,
+          currency_code: baseCcy,
+          exchange_rate: 1,
+          subtotal: subtotalNet,
+          discount_total: 0,
+          vat_total: vatTotal,
+          grand_total: grand,
+          grand_total_base: grand,
+          status: 'completed',
+          payment_status: paymentStatus,
+          sale_type: 'retail',
+          source: 'imported',
+          notes: 'Imported opening sale',
+          created_at: createdAt,
+        }).select().single();
+        if (saleErr) { errors.push(`${group.number}: ${saleErr.message}`); continue; }
+        const { error: itemsErr } = await supabase.from('sale_items').insert(items.map((it) => ({ ...it, sale_id: sale.id })));
+        if (itemsErr) { errors.push(`${group.number}: items — ${itemsErr.message}`); continue; }
+        if (paymentStatus !== 'unpaid' && paymentStatus !== 'credit') {
+          const paidAmt = paymentStatus === 'partial' ? grand / 2 : grand;
+          const { error: payErr } = await supabase.from('payments').insert({
+            sale_id: sale.id,
+            method,
+            provider: null,
+            currency_code: baseCcy,
+            amount: paidAmt,
+            amount_base: paidAmt,
+            reference: null,
+            received_by: STATE.appUser.id,
+          });
+          if (payErr) errors.push(`${group.number}: payment — ${payErr.message}`);
+        }
+        imported++;
+      }
+      logAuditAction({ action: 'import', entityType: 'sale', entityId: null, entityName: 'Sales import', newValue: { imported, skippedDup, skippedItems } });
+      resultEl.innerHTML = `
+        <div class="card" style="margin:0;">
+          <div class="card-title">Import Summary</div>
+          <div class="summary-row"><span>Sales imported</span><span><b>${imported}</b></span></div>
+          <div class="summary-row"><span>Skipped (duplicate sale numbers)</span><span>${skippedDup}</span></div>
+          <div class="summary-row"><span>Skipped item rows (product not found)</span><span>${skippedItems}</span></div>
+          ${errors.length ? `<div class="help-text" style="margin-top:8px;color:var(--danger);">${errors.slice(0, 10).map((e) => escapeHtml(e)).join('<br>')}${errors.length > 10 ? `<br>…and ${errors.length - 10} more` : ''}</div>` : ''}
+        </div>`;
+      toast(`Imported ${imported} sale(s)${skippedDup ? `, skipped ${skippedDup} duplicate(s)` : ''}`, 'success');
+    } catch (e) {
+      toast('Import failed: ' + (e.message || e), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+function parseCsv(text) {
+  const splitLine = (line) => {
+    const out = [];
+    let cur = '', quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quoted) {
+        if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+        else if (ch === '"') quoted = false;
+        else cur += ch;
+      } else if (ch === '"') quoted = true;
+      else if (ch === ',' || ch === '	') { out.push(cur); cur = ''; }
+      else cur += ch;
+    }
+    out.push(cur);
+    return out;
+  };
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length);
+  if (!lines.length) return { headers: [], rows: [] };
+  const headers = splitLine(lines[0]).map((h) => h.trim().toLowerCase().replace(/\s+/g, '_'));
+  const rows = lines.slice(1).map((line) => {
+    const cells = splitLine(line);
+    const row = {};
+    headers.forEach((h, i) => { row[h] = (cells[i] || '').trim(); });
+    return row;
+  });
+  return { headers, rows };
 }

@@ -12,6 +12,8 @@ import { makePaginationState, paginationHtml, wirePagination,
   closeModal,
   fmtMoney,
   refreshCustomers,
+  refreshCustomerGroups,
+  refreshPriceGroups,
   fmtDate,
   printHtml,
   emptyStateHtml,
@@ -31,6 +33,7 @@ export async function renderCustomers(root) {
       <div class="page-header-actions">
         <button class="btn btn-primary" id="add-customer-btn">+ Add Customer</button>
         <button class="btn btn-secondary" id="import-customers-btn">📥 Import CSV</button>
+        <button class="btn btn-secondary" id="customer-groups-btn">🏷️ Customer Groups</button>
       </div>
     </div>
     <div class="card" style="margin-bottom:14px;">
@@ -45,7 +48,7 @@ export async function renderCustomers(root) {
     </div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Name</th><th>Phone</th><th>TIN</th><th>Address</th><th>Balance</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Name</th><th>Phone</th><th>TIN</th><th>Address</th><th>Group</th><th>Balance</th><th>Actions</th></tr></thead>
         <tbody id="cust-table-body"></tbody>
       </table>
     </div>
@@ -53,6 +56,7 @@ export async function renderCustomers(root) {
   renderTable();
   $("add-customer-btn").addEventListener("click", () => openCustomerModal());
   $("import-customers-btn")?.addEventListener("click", () => openCustomerImportModal());
+  $("customer-groups-btn")?.addEventListener("click", () => openGroupsModal());
   $("loy-save")?.addEventListener("click", async () => {
     const updates = {
       loyalty_enabled: $("loy-enabled")?.checked || false,
@@ -69,7 +73,7 @@ export async function renderCustomers(root) {
 function renderTable() {
   const tbody = $("cust-table-body");
   if (!STATE.customers.length) {
-    tbody.innerHTML = `<tr><td colspan="6">
+    tbody.innerHTML = `<tr><td colspan="7">
       ${emptyStateHtml("👥", "No Customers Yet", "Add your first customer or import them from a CSV file to start tracking sales and statements.", "+ Add Customer", () => openCustomerModal())}
       <div style="text-align:center;margin-bottom:14px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('import-customers-btn')?.click()">📥 Import from CSV</button></div>
     </td></tr>`;
@@ -95,6 +99,7 @@ function renderTable() {
       <td style="font-size:12px;">${escapeHtml(c.phone || "—")}</td>
       <td style="font-size:12px;">${escapeHtml(c.tin || "—")}</td>
       <td style="font-size:12px;">${escapeHtml(c.address || "—")}</td>
+      <td>${c.group_id ? `<span class="badge badge-blue">${escapeHtml(STATE.customerGroups.find((g) => g.id === c.group_id)?.name || "—")}</span>` : "—"}</td>
       <td><span class="badge ${Number(c.balance) > 0 ? "badge-yellow" : "badge-green"}">${fmtMoney(c.balance || 0)}</span></td>
       <td>
         <div style="display:flex;gap:4px;flex-wrap:wrap;">
@@ -134,6 +139,81 @@ function renderTable() {
   wirePagination(custPState, renderTable);
 }
 
+
+async function openGroupsModal() {
+  const [{ data: groups }, { data: priceGroups }] = await Promise.all([
+    supabase.from("customer_groups").select("*").eq("business_id", STATE.business.id).order("name"),
+    supabase.from("price_groups").select("*").eq("business_id", STATE.business.id).order("name"),
+  ]);
+  const list = groups || [];
+  const pgName = (id) => (priceGroups || []).find((p) => p.id === id)?.name || "—";
+  openModal(`
+    <div class="modal-title-row"><h3>🏷️ Customer Groups</h3></div>
+    <p class="help-text" style="margin-bottom:10px;">Groups segment customers (wholesale, retail, VIP…). A group can carry a price group, which reprices that customer's sales at the till. Manage price groups under Products → Price Groups.</p>
+    <div class="field-row" style="align-items:end;">
+      <div class="field" style="flex:2;"><label>Group Name</label><input id="cg-name" placeholder="e.g. Wholesale" /></div>
+      <div class="field"><label>Discount %</label><input id="cg-discount" type="number" step="0.01" min="0" value="0" /></div>
+      <div class="field"><label>Price Group</label><select id="cg-price-group"><option value="">— None —</option>${(priceGroups || []).map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}</select></div>
+      <button class="btn btn-primary" id="cg-save">Add Group</button>
+    </div>
+    <input type="hidden" id="cg-editing" value="" />
+    <div class="table-wrap" style="margin-top:12px;"><table>
+      <thead><tr><th>Name</th><th>Discount</th><th>Price Group</th><th>Customers</th><th>Status</th><th></th></tr></thead>
+      <tbody>${list.length ? list.map((g) => `<tr>
+        <td><b>${escapeHtml(g.name)}</b></td>
+        <td>${g.discount_pct || 0}%</td>
+        <td>${escapeHtml(pgName(g.price_group_id))}</td>
+        <td>${STATE.customers.filter((c) => c.group_id === g.id).length}</td>
+        <td><span class="badge ${g.is_active === false ? "badge-gray" : "badge-green"}">${g.is_active === false ? "inactive" : "active"}</span></td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-secondary btn-sm" data-cg-edit="${g.id}">Edit</button>
+          <button class="btn btn-ghost btn-sm" data-cg-toggle="${g.id}">${g.is_active === false ? "Activate" : "Deactivate"}</button>
+        </td></tr>`).join("") : `<tr><td colspan="6"><div class="empty-state">No customer groups yet.</div></td></tr>`}</tbody>
+    </table></div>
+    <button class="btn btn-secondary btn-block" data-close-modal style="margin-top:12px;">Close</button>
+  `, { large: true, onMount: () => {
+    qsa("[data-cg-edit]").forEach((btn) => btn.addEventListener("click", () => {
+      const g = list.find((x) => x.id === btn.dataset.cgEdit);
+      if (!g) return;
+      $("cg-name").value = g.name;
+      $("cg-discount").value = g.discount_pct || 0;
+      $("cg-price-group").value = g.price_group_id || "";
+      $("cg-editing").value = g.id;
+      $("cg-save").textContent = "Save Group";
+    }));
+    qsa("[data-cg-toggle]").forEach((btn) => btn.addEventListener("click", async () => {
+      const g = list.find((x) => x.id === btn.dataset.cgToggle);
+      if (!g) return;
+      const { error } = await supabase.from("customer_groups").update({ is_active: g.is_active === false }).eq("id", g.id);
+      if (error) { toast("Update failed: " + error.message, "error"); return; }
+      await refreshCustomerGroups();
+      closeModal();
+      openGroupsModal();
+    }));
+    $("cg-save").addEventListener("click", async () => {
+      const name = $("cg-name").value.trim();
+      if (!name) { toast("Group name is required", "error"); return; }
+      const editingId = $("cg-editing").value || null;
+      const record = {
+        business_id: STATE.business.id,
+        name,
+        discount_pct: parseFloat($("cg-discount").value) || 0,
+        price_group_id: $("cg-price-group").value || null,
+      };
+      const query = editingId
+        ? supabase.from("customer_groups").update(record).eq("id", editingId)
+        : supabase.from("customer_groups").insert(record);
+      const { error } = await query;
+      if (error) { toast("Save failed: " + error.message, "error"); return; }
+      toast(editingId ? "Group updated" : "Group added", "success");
+      logAuditAction({ action: editingId ? "update" : "create", entityType: "customer_group", entityId: editingId, entityName: name, newValue: record });
+      await refreshCustomerGroups();
+      closeModal();
+      openGroupsModal();
+    });
+  }});
+}
+
 function openCustomerModal(customerId) {
   const editing = !!customerId;
   const c = editing ? STATE.customers.find((x) => x.id === customerId) : {};
@@ -150,6 +230,10 @@ function openCustomerModal(customerId) {
       <div class="field"><label>Credit Limit (UGX)</label><input type="number" step="0.01" id="cf-credit" value="${c.credit_limit ?? 0}" /></div>
     </div>
     <div class="field"><label>Address</label><input id="cf-address" value="${escapeHtml(c.address || "")}" /></div>
+    <div class="field-row">
+      <div class="field"><label>Customer Group</label><select id="cf-group"><option value="">— None —</option>${(STATE.customerGroups || []).filter((g) => g.is_active !== false).map((g) => `<option value="${g.id}" ${c.group_id === g.id ? "selected" : ""}>${escapeHtml(g.name)}</option>`).join("")}</select></div>
+      <div class="field"><label>Price Group (overrides group)</label><select id="cf-price-group"><option value="">— Default —</option>${(STATE.priceGroups || []).filter((g) => g.is_active !== false).map((g) => `<option value="${g.id}" ${c.price_group_id === g.id ? "selected" : ""}>${escapeHtml(g.name)} (${g.adjustment_pct}%)</option>`).join("")}</select></div>
+    </div>
     <div class="flex gap" style="margin-top:14px;">
       <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
       <button class="btn btn-primary btn-block" id="save-customer-btn">${editing ? "Save Changes" : "Add Customer"}</button>
@@ -171,6 +255,8 @@ function openCustomerModal(customerId) {
             tin: $("cf-tin").value.trim() || null,
             credit_limit: parseFloat($("cf-credit").value) || 0,
             address: $("cf-address").value.trim() || null,
+            group_id: $("cf-group")?.value || null,
+            price_group_id: $("cf-price-group")?.value || null,
           };
           if (record.tin) {
             const tinErr = tinValidationError(record.tin);

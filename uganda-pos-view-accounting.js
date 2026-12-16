@@ -860,6 +860,15 @@ async function renderTrialBalanceTab(body) {
 // =====================================================================
 async function renderExpensesTab(body) {
   body.innerHTML = `<div class="empty-state">Loading expenses…</div>`;
+  const { data: expCats } = await supabase
+    .from("expense_categories")
+    .select("*")
+    .eq("business_id", STATE.business.id)
+    .order("name");
+  const categoryList = (expCats || []).filter((c) => c.is_active !== false);
+  const categoryOptions = categoryList.length
+    ? categoryList.map((c) => `<option value="${escapeHtml(c.name)}" data-id="${c.id}">${escapeHtml(c.name)}</option>`).join("")
+    : `<option>Rent</option><option>Utilities</option><option>Salaries</option><option>Transport</option><option>Airtime/Data</option><option>Supplies</option><option>Repairs &amp; Maintenance</option><option>Marketing</option><option>Other</option>`;
   const { data } = await supabase
     .from("expenses")
     .select("*")
@@ -875,9 +884,7 @@ async function renderExpensesTab(body) {
       <div class="field-row">
         <div class="field"><label>Category</label>
           <select id="ex-category">
-            <option>Rent</option><option>Utilities</option><option>Salaries</option>
-            <option>Transport</option><option>Airtime/Data</option><option>Supplies</option>
-            <option>Repairs &amp; Maintenance</option><option>Marketing</option><option>Other</option>
+            ${categoryOptions}
           </select>
         </div>
         <div class="field"><label>Date</label><input type="date" id="ex-date" value="${new Date().toISOString().slice(0, 10)}" /></div>
@@ -895,7 +902,10 @@ async function renderExpensesTab(body) {
           </select>
         </div>
       </div>
-      <button class="btn btn-primary" id="add-expense-btn">+ Add Expense</button>
+      <div class="flex gap">
+        <button class="btn btn-primary" id="add-expense-btn">+ Add Expense</button>
+        <button class="btn btn-secondary" id="ex-cats-btn">⚙️ Expense Categories</button>
+      </div>
     </div>
 
     <div class="card">
@@ -928,7 +938,9 @@ async function renderExpensesTab(body) {
   `;
 
   $("add-expense-btn").addEventListener("click", async () => {
-    const category = $("ex-category").value;
+    const catSel = $("ex-category");
+    const category = catSel.value;
+    const categoryId = catSel.selectedOptions?.[0]?.dataset?.id || null;
     const description = $("ex-desc").value.trim();
     const amount = parseFloat($("ex-amount").value);
     const currency = $("ex-currency").value;
@@ -946,6 +958,7 @@ async function renderExpensesTab(body) {
       business_id: STATE.business.id,
       branch_id: STATE.branch?.id,
       category,
+      category_id: categoryId,
       description: description || null,
       amount,
       currency_code: currency,
@@ -960,6 +973,51 @@ async function renderExpensesTab(body) {
     }
     toast("Expense recorded", "success");
     renderExpensesTab(body);
+  });
+
+  $("ex-cats-btn")?.addEventListener("click", async () => {
+    const openCatsModal = async () => {
+      const { data: cats } = await supabase.from("expense_categories").select("*").eq("business_id", STATE.business.id).order("name");
+      const list = cats || [];
+      openModal(`
+        <div class="modal-title-row"><h3>⚙️ Expense Categories</h3></div>
+        <div class="field-row" style="align-items:end;">
+          <div class="field" style="flex:2;"><label>New Category</label><input id="exc-name" placeholder="e.g. Fuel" /></div>
+          <button class="btn btn-primary" id="exc-add">Add</button>
+        </div>
+        <div class="table-wrap" style="margin-top:12px;"><table>
+          <thead><tr><th>Category</th><th>Status</th><th></th></tr></thead>
+          <tbody>${list.length ? list.map((c) => `<tr>
+            <td><b>${escapeHtml(c.name)}</b></td>
+            <td><span class="badge ${c.is_active === false ? "badge-gray" : "badge-green"}">${c.is_active === false ? "inactive" : "active"}</span></td>
+            <td><button class="btn btn-ghost btn-sm" data-exc-toggle="${c.id}">${c.is_active === false ? "Activate" : "Deactivate"}</button></td></tr>`).join("") : `<tr><td colspan="3"><div class="empty-state">No categories yet — add your first above.</div></td></tr>`}</tbody>
+        </table></div>
+        <button class="btn btn-secondary btn-block" data-close-modal style="margin-top:12px;">Close</button>
+      `, { onMount: () => {
+        $("exc-add").addEventListener("click", async () => {
+          const name = $("exc-name").value.trim();
+          if (!name) { toast("Category name is required", "error"); return; }
+          const { error } = await supabase.from("expense_categories").insert({
+            business_id: STATE.business.id,
+            name,
+            is_active: true,
+          });
+          if (error) { toast("Add failed: " + error.message, "error"); return; }
+          toast("Category added", "success");
+          closeModal();
+          renderExpensesTab(body);
+        });
+        qsa("[data-exc-toggle]").forEach((btn) => btn.addEventListener("click", async () => {
+          const c = list.find((x) => x.id === btn.dataset.excToggle);
+          if (!c) return;
+          const { error } = await supabase.from("expense_categories").update({ is_active: c.is_active === false }).eq("id", c.id);
+          if (error) { toast("Update failed: " + error.message, "error"); return; }
+          closeModal();
+          renderExpensesTab(body);
+        }));
+      }});
+    };
+    await openCatsModal();
   });
 
   qsa("[data-del]", body).forEach((btn) =>
@@ -1395,6 +1453,15 @@ async function renderTransfersTab(body) {
         `
             : '<div class="empty-state">No accounts configured yet. Accounts are auto-created for new businesses.</div>'
         }
+        ${canTransfer ? `
+        <div style="border-top:1px dashed var(--border);margin-top:12px;padding-top:12px;">
+          <div class="field"><label>New Payment Account Name</label><input id="pa-name" placeholder="e.g. Stanbic Bank, Airtel Money" /></div>
+          <div class="field-row">
+            <div class="field"><label>Type</label><select id="pa-type"><option value="bank">Bank</option><option value="mobile_money">Mobile Money</option><option value="cash">Cash</option><option value="other">Other</option></select></div>
+            <div class="field"><label>Opening Balance</label><input id="pa-balance" type="number" step="0.01" value="0" /></div>
+          </div>
+          <button class="btn btn-secondary btn-block" id="pa-add-btn">+ Add Payment Account</button>
+        </div>` : ""}
       </div>
 
       <div class="card">
@@ -1451,6 +1518,25 @@ async function renderTransfersTab(body) {
       }
     </div>
   `;
+
+  $("pa-add-btn")?.addEventListener("click", async () => {
+    const rawName = $("pa-name")?.value.trim();
+    if (!rawName) { toast("Account name is required", "error"); return; }
+    const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    if (!slug) { toast("Account name is not valid", "error"); return; }
+    if (allAccounts.some((a) => a.account_name === slug)) { toast("An account with that name already exists", "error"); return; }
+    const { error } = await supabase.from("account_balances").insert({
+      business_id: STATE.business.id,
+      account_name: slug,
+      account_type: $("pa-type")?.value || "bank",
+      balance: parseFloat($("pa-balance")?.value) || 0,
+      currency_code: STATE.business.base_currency || "UGX",
+    });
+    if (error) { toast("Could not add account: " + error.message, "error"); return; }
+    toast("Payment account added", "success");
+    logAuditAction({ action: "create", entityType: "payment_account", entityId: null, entityName: slug, newValue: { account_type: $("pa-type")?.value } });
+    renderTransfersTab(body);
+  });
 
   // Wire save (atomic RPC: row + balances + fee journal in one transaction)
   if (!canTransfer) {

@@ -13,6 +13,7 @@ import { makePaginationState, paginationHtml, wirePagination,
   closeModal,
   fmtMoney,
   refreshSuppliers,
+  refreshProducts,
   fmtDate, stockFor,
   emptyStateHtml,
 } from "./uganda-pos-core.js";

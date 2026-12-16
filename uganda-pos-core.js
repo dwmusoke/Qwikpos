@@ -52,6 +52,12 @@ export const STATE = {
   isSuperadmin: false,
   notifications: [],
   unreadCount: 0,
+  customerGroups: [], // rows from customer_groups (v29)
+  priceGroups: [], // rows from price_groups (v29)
+  productPriceGroupPrices: [], // per-product price overrides (v29)
+  salesAgents: [], // rows from sales_agents (v29)
+  openShift: null, // current user's open cash_shift row or null (v29)
+  rolePermissions: {}, // role -> [module keys] from role_permissions (v29)
   _impersonate: null, // set by impersonation in admin view
 };
 
@@ -798,6 +804,11 @@ export async function loadBootstrapData() {
     refreshUnits().catch((e) => console.warn("refreshUnits failed:", e)),
     refreshVariantTypes().catch((e) => console.warn("refreshVariantTypes failed:", e)),
     refreshCoupons().catch((e) => console.warn("refreshCoupons failed:", e)),
+    refreshCustomerGroups().catch((e) => console.warn("refreshCustomerGroups failed:", e)),
+    refreshPriceGroups().catch((e) => console.warn("refreshPriceGroups failed:", e)),
+    refreshSalesAgents().catch((e) => console.warn("refreshSalesAgents failed:", e)),
+    refreshOpenShift().catch((e) => console.warn("refreshOpenShift failed:", e)),
+    refreshRolePermissions().catch((e) => console.warn("refreshRolePermissions failed:", e)),
     loadSubscription().catch((e) =>
       console.warn("loadSubscription failed:", e),
     ),
@@ -1003,6 +1014,104 @@ export async function refreshCoupons() {
     return;
   }
   STATE.coupons = data || [];
+}
+
+
+export async function refreshCustomerGroups() {
+  if (!STATE.business) return;
+  const { data, error } = await supabase
+    .from("customer_groups")
+    .select("*")
+    .eq("business_id", STATE.business.id)
+    .order("name");
+  STATE.customerGroups = error ? [] : data || [];
+}
+
+export async function refreshPriceGroups() {
+  if (!STATE.business) return;
+  const { data, error } = await supabase
+    .from("price_groups")
+    .select("*")
+    .eq("business_id", STATE.business.id)
+    .order("name");
+  STATE.priceGroups = error ? [] : data || [];
+  const { data: overrides, error: ovErr } = await supabase
+    .from("product_price_group_prices")
+    .select("*")
+    .eq("business_id", STATE.business.id);
+  STATE.productPriceGroupPrices = ovErr ? [] : overrides || [];
+}
+
+export async function refreshSalesAgents() {
+  if (!STATE.business) return;
+  const { data, error } = await supabase
+    .from("sales_agents")
+    .select("*")
+    .eq("business_id", STATE.business.id)
+    .eq("is_active", true)
+    .order("name");
+  STATE.salesAgents = error ? [] : data || [];
+}
+
+export async function refreshOpenShift() {
+  STATE.openShift = null;
+  if (!STATE.business || !STATE.appUser?.id) return;
+  const { data, error } = await supabase
+    .from("cash_shifts")
+    .select("*")
+    .eq("cashier_id", STATE.appUser.id)
+    .eq("status", "open")
+    .maybeSingle();
+  STATE.openShift = error ? null : data || null;
+}
+
+export async function refreshRolePermissions() {
+  STATE.rolePermissions = {};
+  if (!STATE.business) return;
+  const { data, error } = await supabase
+    .from("role_permissions")
+    .select("*")
+    .eq("business_id", STATE.business.id);
+  if (error || !data) return;
+  for (const row of data) {
+    let perms = row.permissions;
+    if (typeof perms === "string") {
+      try { perms = JSON.parse(perms); } catch { perms = []; }
+    }
+    STATE.rolePermissions[row.role] = Array.isArray(perms) ? perms : [];
+  }
+}
+
+// Fine-grained module gate from role_permissions (v29). No row for the
+// role (or admin/superadmin) = unrestricted, preserving legacy behaviour.
+export function roleCanAccessModule(moduleKey) {
+  if (STATE.isSuperadmin) return true;
+  const role = STATE.appUser?.role;
+  if (!role || role === "admin" || role === "superadmin") return true;
+  const perms = STATE.rolePermissions?.[role];
+  if (!perms) return true;
+  return perms.includes(moduleKey);
+}
+
+// Price a product for a customer: per-product price-group override,
+// else the price group's % adjustment on list price, else list price.
+export function effectiveUnitPriceBase(product, customer) {
+  const list = Number(product?.selling_price || 0);
+  if (!product || !customer) return list;
+  let pgId = customer.price_group_id || null;
+  if (!pgId && customer.group_id) {
+    pgId = STATE.customerGroups.find((g) => g.id === customer.group_id)?.price_group_id || null;
+  }
+  if (!pgId) return list;
+  const override = (STATE.productPriceGroupPrices || []).find(
+    (o) => o.product_id === product.id && o.price_group_id === pgId,
+  );
+  if (override) return Number(override.price);
+  const pg = (STATE.priceGroups || []).find((g) => g.id === pgId);
+  if (pg && Number(pg.adjustment_pct)) {
+    return Math.round(list * (1 + Number(pg.adjustment_pct) / 100) * 100) / 100;
+  }
+  return list;
 }
 
 export async function refreshBrands() {

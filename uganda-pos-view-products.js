@@ -4,7 +4,7 @@
 // =====================================================================
 import {
   supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal,
-  fmtMoney, refreshProducts, refreshVariantTypes, stockFor, sanitizeCsvValue,
+  fmtMoney, refreshProducts, refreshVariantTypes, refreshPriceGroups, stockFor, sanitizeCsvValue,
   makePaginationState, paginationHtml, wirePagination,
   emptyStateHtml, resizeImage,
 } from './uganda-pos-core.js';
@@ -28,6 +28,9 @@ export async function renderProductsModule(root) {
         ['variant-types', '🎨 Variant Types'],
         ['variants', '🔀 Variants'],
         ['labels', '🖨️ Print Labels'],
+        ['price-groups', '💰 Price Groups'],
+        ['bulk-price', '📈 Bulk Update Price'],
+        ['warranties', '🛡️ Warranties'],
       ].map(([k, l]) => `<button class="chip ${activeTab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}
     </div>
     <div id="products-body"></div>
@@ -54,6 +57,9 @@ export async function renderProductsModule(root) {
     else if (activeTab === 'variant-types') await renderVariantTypesTab(body);
     else if (activeTab === 'variants') await renderVariantsTab(body);
     else if (activeTab === 'labels') await renderLabelsTab(body);
+    else if (activeTab === 'price-groups') await renderPriceGroupsTab(body);
+    else if (activeTab === 'bulk-price') await renderBulkPriceTab(body);
+    else if (activeTab === 'warranties') await renderWarrantiesTab(body);
   }
 }
 
@@ -163,6 +169,7 @@ async function openProductModal(productId) {
     <div class="field-row">
       <div class="field"><label>Reorder Level</label><input type="number" step="1" id="pf-reorder" value="${p.reorder_level ?? 5}" /></div>
       <div class="field"><label>Tax Category</label><select id="pf-tax">${STATE.taxCategories.map((t) => `<option value="${t.code}" ${p.tax_category_code === t.code ? 'selected' : ''}>${escapeHtml(t.code)} (${t.rate}%)</option>`).join('')}</select></div>
+      <div class="field"><label>Warranty (months)</label><input type="number" step="1" min="0" id="pf-warranty" value="${p.warranty_months ?? 0}" /></div>
       <div class="field"><label>Expiry Date</label><input type="date" id="pf-expiry" value="${p.expiry_date || ''}" /></div>
     </div>
     <div class="field"><label>Initial Stock (this branch)</label><input type="number" step="1" id="pf-stock" value="${editing ? '' : '0'}" ${editing ? 'disabled' : ''} placeholder="${editing ? 'Use Stock button to adjust' : '0'}" /></div>
@@ -261,6 +268,7 @@ async function openProductModal(productId) {
           reorder_level: parseFloat($('pf-reorder').value) || 0,
           expiry_date: $('pf-expiry').value || null,
           has_variants: hasVariantsCb?.checked || false,
+          warranty_months: parseInt($('pf-warranty')?.value || 0) || 0,
         };
 
         let saved;
@@ -319,6 +327,7 @@ async function openProductModal(productId) {
         // Update has_variants flag (not in upsert_product RPC)
         if (saved?.id) {
           await supabase.from('products').update({ has_variants: record.has_variants }).eq('id', saved.id);
+          await supabase.from('products').update({ warranty_months: record.warranty_months }).eq('id', saved.id);
         }
 
         // Upload image (auto-resized)
@@ -1373,4 +1382,264 @@ function printBarcodeLabels(items, size = "medium") {
     <\/script>
   </body></html>`);
   w.document.close();
+}
+
+// ── PRICE GROUPS TAB (v29) ───────────────────────────────────────────
+async function renderPriceGroupsTab(body) {
+  const [{ data: groups }, { data: overrides }] = await Promise.all([
+    supabase.from('price_groups').select('*').eq('business_id', STATE.business.id).order('name'),
+    supabase.from('product_price_group_prices').select('*').eq('business_id', STATE.business.id),
+  ]);
+  const list = groups || [];
+  const ovs = overrides || [];
+  const prodName = (id) => STATE.products.find((p) => p.id === id)?.name || '—';
+  const grpName = (id) => list.find((g) => g.id === id)?.name || '—';
+
+  body.innerHTML = `
+    <div class="grid-2" style="gap:16px;">
+      <div class="card">
+        <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">Price Groups
+          <button class="btn btn-primary btn-sm" id="pg-add-btn">+ Add Price Group</button></div>
+        <p class="help-text" style="margin-bottom:10px;">A price group adjusts selling prices by a percentage (e.g. Wholesale −10%). Assign it to a customer group or directly to a customer; POS reprices automatically. Per-product prices below override the percentage.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Adjustment</th><th>Default</th><th>Status</th><th></th></tr></thead>
+          <tbody>${list.length ? list.map((g) => `<tr>
+            <td><b>${escapeHtml(g.name)}</b></td>
+            <td>${Number(g.adjustment_pct) > 0 ? '+' : ''}${g.adjustment_pct}%</td>
+            <td>${g.is_default ? '<span class="badge badge-blue">default</span>' : '—'}</td>
+            <td><span class="badge ${g.is_active === false ? 'badge-gray' : 'badge-green'}">${g.is_active === false ? 'inactive' : 'active'}</span></td>
+            <td style="white-space:nowrap;">
+              <button class="btn btn-secondary btn-sm" data-pg-edit="${g.id}">Edit</button>
+              <button class="btn btn-ghost btn-sm" data-pg-toggle="${g.id}">${g.is_active === false ? 'Activate' : 'Deactivate'}</button>
+            </td></tr>`).join('') : `<tr><td colspan="5"><div class="empty-state">No price groups yet.</div></td></tr>`}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Per-Product Prices</div>
+        <div class="field-row" style="align-items:end;">
+          <div class="field" style="flex:2;"><label>Product</label><select id="pgo-product">${STATE.products.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>Price Group</label><select id="pgo-group">${list.filter((g) => g.is_active !== false).map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>Price</label><input type="number" step="0.01" min="0" id="pgo-price" placeholder="0.00" /></div>
+          <button class="btn btn-primary" id="pgo-add-btn">Set Price</button>
+        </div>
+        <div class="table-wrap" style="margin-top:12px;max-height:340px;overflow-y:auto;"><table>
+          <thead><tr><th>Product</th><th>Group</th><th>Price</th><th></th></tr></thead>
+          <tbody>${ovs.length ? ovs.map((o) => `<tr>
+            <td>${escapeHtml(prodName(o.product_id))}</td>
+            <td>${escapeHtml(grpName(o.price_group_id))}</td>
+            <td>${fmtMoney(o.price)}</td>
+            <td><button class="btn btn-ghost btn-sm" data-pgo-del="${o.id}">Delete</button></td></tr>`).join('') : `<tr><td colspan="4"><div class="empty-state">No per-product prices set.</div></td></tr>`}</tbody>
+        </table></div>
+      </div>
+    </div>`;
+
+  const openGroupModal = (g) => {
+    const editing = !!g;
+    openModal(`
+      <div class="modal-title-row"><h3>${editing ? 'Edit' : 'Add'} Price Group</h3></div>
+      <div class="field"><label>Name *</label><input id="pg-name" value="${escapeHtml(g?.name || '')}" placeholder="e.g. Wholesale" /></div>
+      <div class="field-row">
+        <div class="field"><label>Adjustment % (−10 = 10% off list)</label><input id="pg-adj" type="number" step="0.01" value="${g?.adjustment_pct ?? 0}" /></div>
+        <div class="field"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="pg-default" ${g?.is_default ? 'checked' : ''} style="width:auto;" /> Default group</label></div>
+      </div>
+      <div class="flex gap" style="margin-top:14px;">
+        <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
+        <button class="btn btn-primary btn-block" id="pg-save">${editing ? 'Save Changes' : 'Add Group'}</button>
+      </div>`, { onMount: () => {
+      $('pg-save').addEventListener('click', async () => {
+        const name = $('pg-name').value.trim();
+        if (!name) { toast('Name is required', 'error'); return; }
+        const record = {
+          business_id: STATE.business.id,
+          name,
+          adjustment_pct: parseFloat($('pg-adj').value) || 0,
+          is_default: $('pg-default').checked || false,
+          is_active: true,
+        };
+        const query = editing
+          ? supabase.from('price_groups').update(record).eq('id', g.id)
+          : supabase.from('price_groups').insert(record);
+        const { error } = await query;
+        if (error) { toast('Save failed: ' + error.message, 'error'); return; }
+        toast(editing ? 'Price group updated' : 'Price group added', 'success');
+        logAuditAction({ action: editing ? 'update' : 'create', entityType: 'price_group', entityId: editing ? g.id : null, entityName: name, newValue: record });
+        await refreshPriceGroups();
+        closeModal();
+        renderPriceGroupsTab(body);
+      });
+    }});
+  };
+
+  $('pg-add-btn')?.addEventListener('click', () => openGroupModal(null));
+  qsa('[data-pg-edit]', body).forEach((b) => b.addEventListener('click', () => openGroupModal(list.find((x) => x.id === b.dataset.pgEdit))));
+  qsa('[data-pg-toggle]', body).forEach((b) => b.addEventListener('click', async () => {
+    const g = list.find((x) => x.id === b.dataset.pgToggle);
+    if (!g) return;
+    const { error } = await supabase.from('price_groups').update({ is_active: g.is_active === false }).eq('id', g.id);
+    if (error) { toast('Update failed: ' + error.message, 'error'); return; }
+    await refreshPriceGroups();
+    renderPriceGroupsTab(body);
+  }));
+
+  $('pgo-add-btn')?.addEventListener('click', async () => {
+    const productId = $('pgo-product')?.value;
+    const priceGroupId = $('pgo-group')?.value;
+    const price = parseFloat($('pgo-price')?.value);
+    if (!productId || !priceGroupId || isNaN(price) || price < 0) { toast('Choose a product, a group, and a valid price', 'error'); return; }
+    const { error } = await supabase.from('product_price_group_prices').upsert({
+      business_id: STATE.business.id,
+      product_id: productId,
+      price_group_id: priceGroupId,
+      price,
+    }, { onConflict: 'product_id,price_group_id' });
+    if (error) { toast('Save failed: ' + error.message, 'error'); return; }
+    await refreshPriceGroups();
+    toast('Product price set', 'success');
+    renderPriceGroupsTab(body);
+  });
+  qsa('[data-pgo-del]', body).forEach((b) => b.addEventListener('click', async () => {
+    const { error } = await supabase.from('product_price_group_prices').delete().eq('id', b.dataset.pgoDel);
+    if (error) { toast('Delete failed: ' + error.message, 'error'); return; }
+    await refreshPriceGroups();
+    renderPriceGroupsTab(body);
+  }));
+}
+
+// ── BULK UPDATE PRICE TAB (v29) ──────────────────────────────────────
+async function renderBulkPriceTab(body) {
+  const { data: brands } = await supabase.from('brands').select('*').eq('business_id', STATE.business.id).order('name');
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-title">📈 Bulk Update Prices</div>
+      <p class="help-text" style="margin-bottom:12px;">Apply a percentage or fixed change to many products at once. Preview first — the apply step shows exactly how many products change and is recorded in the audit log.</p>
+      <div class="field-row" style="align-items:end;">
+        <div class="field"><label>Scope</label>
+          <select id="bp-scope"><option value="all">All products</option><option value="category">By category</option><option value="brand">By brand</option></select></div>
+        <div class="field" id="bp-cat-wrap" style="display:none;"><label>Category</label>
+          <select id="bp-category">${STATE.categories.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('')}</select></div>
+        <div class="field" id="bp-brand-wrap" style="display:none;"><label>Brand</label>
+          <select id="bp-brand">${(brands || []).map((b) => `<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Price</label>
+          <select id="bp-target"><option value="selling">Selling price</option><option value="wholesale">Wholesale price</option><option value="both">Both</option></select></div>
+        <div class="field"><label>Change type</label>
+          <select id="bp-mode"><option value="percent">Percentage %</option><option value="fixed">Fixed amount</option></select></div>
+        <div class="field"><label>Value (+ increase / − decrease)</label><input id="bp-value" type="number" step="0.01" placeholder="e.g. 10 or -5" /></div>
+        <button class="btn btn-secondary" id="bp-preview-btn">Preview</button>
+        <button class="btn btn-primary" id="bp-apply-btn" disabled>Apply Changes</button>
+      </div>
+      <div id="bp-preview" style="margin-top:14px;"></div>
+    </div>`;
+
+  let pending = null;
+  const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const scopeProducts = () => {
+    const scope = $('bp-scope').value;
+    if (scope === 'category') return STATE.products.filter((p) => p.category_id === $('bp-category')?.value);
+    if (scope === 'brand') return STATE.products.filter((p) => p.brand_id === $('bp-brand')?.value);
+    return STATE.products;
+  };
+  const compute = (old) => {
+    const v = parseFloat($('bp-value').value);
+    if (isNaN(v)) return null;
+    const nv = $('bp-mode').value === 'percent' ? old * (1 + v / 100) : old + v;
+    return Math.max(0, round2(nv));
+  };
+
+  $('bp-scope').addEventListener('change', () => {
+    $('bp-cat-wrap').style.display = $('bp-scope').value === 'category' ? '' : 'none';
+    $('bp-brand-wrap').style.display = $('bp-scope').value === 'brand' ? '' : 'none';
+    pending = null; $('bp-apply-btn').disabled = true; $('bp-preview').innerHTML = '';
+  });
+
+  $('bp-preview-btn').addEventListener('click', () => {
+    const target = $('bp-target').value;
+    const rows = [];
+    for (const p of scopeProducts()) {
+      const entry = { id: p.id, name: p.name };
+      let changed = false;
+      if (target === 'selling' || target === 'both') { const nv = compute(Number(p.selling_price || 0)); if (nv != null && nv !== Number(p.selling_price || 0)) { entry.newSelling = nv; entry.oldSelling = Number(p.selling_price || 0); changed = true; } }
+      if (target === 'wholesale' || target === 'both') { if (p.wholesale_price != null) { const nv = compute(Number(p.wholesale_price)); if (nv != null && nv !== Number(p.wholesale_price)) { entry.newWholesale = nv; entry.oldWholesale = Number(p.wholesale_price); changed = true; } } }
+      if (changed) rows.push(entry);
+    }
+    pending = rows;
+    $('bp-apply-btn').disabled = !rows.length;
+    $('bp-preview').innerHTML = rows.length ? `
+      <p><b>${rows.length} product(s)</b> will change:</p>
+      <div class="table-wrap" style="max-height:300px;overflow-y:auto;"><table>
+        <thead><tr><th>Product</th><th>Selling</th><th>Wholesale</th></tr></thead>
+        <tbody>${rows.slice(0, 15).map((r) => `<tr>
+          <td>${escapeHtml(r.name)}</td>
+          <td>${r.newSelling != null ? `${fmtMoney(r.oldSelling)} → <b>${fmtMoney(r.newSelling)}</b>` : '—'}</td>
+          <td>${r.newWholesale != null ? `${fmtMoney(r.oldWholesale)} → <b>${fmtMoney(r.newWholesale)}</b>` : '—'}</td></tr>`).join('')}</tbody>
+      </table></div>${rows.length > 15 ? `<p class="help-text">…and ${rows.length - 15} more.</p>` : ''}`
+      : `<div class="empty-state">No products would change — check the value and scope.</div>`;
+  });
+
+  $('bp-apply-btn').addEventListener('click', async () => {
+    if (!pending || !pending.length) return;
+    if (!confirm(`Apply price changes to ${pending.length} product(s)? This is recorded in the audit log.`)) return;
+    const btn = $('bp-apply-btn');
+    btn.disabled = true;
+    let updated = 0;
+    let firstError = null;
+    for (const r of pending) {
+      let res;
+      if (r.newSelling != null && r.newWholesale != null) res = await supabase.from('products').update({ selling_price: r.newSelling, wholesale_price: r.newWholesale }).eq('id', r.id);
+      else if (r.newSelling != null) res = await supabase.from('products').update({ selling_price: r.newSelling }).eq('id', r.id);
+      else res = await supabase.from('products').update({ wholesale_price: r.newWholesale }).eq('id', r.id);
+      if (res.error && !firstError) firstError = res.error;
+      if (!res.error) updated++;
+    }
+    await refreshProducts();
+    logAuditAction({ action: 'bulk_price_update', entityType: 'product', entityId: null, entityName: `${updated} products`, newValue: { scope: $('bp-scope').value, target: $('bp-target').value, mode: $('bp-mode').value, value: $('bp-value').value, updated } });
+    toast(firstError ? `Updated ${updated} products (stopped reporting further errors: ${firstError.message})` : `Prices updated for ${updated} products`, firstError ? 'default' : 'success', 6000);
+    renderBulkPriceTab(body);
+  });
+}
+
+// ── WARRANTIES TAB (v29) ─────────────────────────────────────────────
+async function renderWarrantiesTab(body) {
+  const { data, error } = await supabase
+    .from('warranty_registrations')
+    .select('*, customers(name, phone), products(name)')
+    .eq('business_id', STATE.business.id)
+    .order('expires_at', { ascending: true })
+    .limit(200);
+  const rows = data || [];
+  const today = new Date().toISOString().slice(0, 10);
+  const in30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const active = rows.filter((r) => r.status === 'active').length;
+  const expiring = rows.filter((r) => r.status === 'active' && r.expires_at <= in30 && r.expires_at >= today).length;
+  const expired = rows.filter((r) => r.status === 'active' && r.expires_at < today).length;
+
+  body.innerHTML = `
+    <div class="kpi-grid" style="margin-bottom:16px;">
+      <div class="kpi-card"><div class="kpi-content"><div class="label">Active Warranties</div><div class="value">${active}</div></div></div>
+      <div class="kpi-card"><div class="kpi-content"><div class="label">Expiring in 30 days</div><div class="value" style="color:var(--warning);">${expiring}</div></div></div>
+      <div class="kpi-card"><div class="kpi-content"><div class="label">Expired</div><div class="value" style="color:var(--danger);">${expired}</div></div></div>
+      <div class="kpi-card"><div class="kpi-content"><div class="label">Claims</div><div class="value">${rows.filter((r) => r.status === 'claimed').length}</div></div></div>
+    </div>
+    ${error ? `<div class="empty-state">Could not load warranties: ${escapeHtml(error.message)}</div>` : ''}
+    <div class="card">
+      <div class="card-title">Warranty Registrations</div>
+      <p class="help-text" style="margin-bottom:10px;">Set a warranty period on a product (months) and every POS sale of it to a customer creates a registration automatically.</p>
+      <div class="table-wrap" style="max-height:520px;overflow-y:auto;"><table>
+        <thead><tr><th>Product</th><th>Customer</th><th>Serial</th><th>Start</th><th>Expires</th><th>Status</th><th></th></tr></thead>
+        <tbody>${rows.length ? rows.map((r) => `<tr>
+          <td><b>${escapeHtml(r.products?.name || '—')}</b></td>
+          <td>${escapeHtml(r.customers?.name || '—')}</td>
+          <td>${escapeHtml(r.serial_number || '—')}</td>
+          <td>${r.start_date}</td>
+          <td>${r.expires_at}</td>
+          <td><span class="badge ${r.status === 'active' ? (r.expires_at < today ? 'badge-red' : 'badge-green') : r.status === 'claimed' ? 'badge-yellow' : 'badge-gray'}">${r.status === 'active' && r.expires_at < today ? 'expired' : r.status}</span></td>
+          <td>${r.status === 'active' ? `<button class="btn btn-secondary btn-sm" data-w-claim="${r.id}">Mark Claimed</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="7"><div class="empty-state">No warranty registrations yet.</div></td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+
+  qsa('[data-w-claim]', body).forEach((b) => b.addEventListener('click', async () => {
+    const { error: updErr } = await supabase.from('warranty_registrations').update({ status: 'claimed' }).eq('id', b.dataset.wClaim);
+    if (updErr) { toast('Update failed: ' + updErr.message, 'error'); return; }
+    toast('Warranty marked as claimed', 'success');
+    renderWarrantiesTab(body);
+  }));
 }

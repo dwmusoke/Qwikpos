@@ -1,7 +1,7 @@
 // =====================================================================
 // QWICKPOS — SETTINGS VIEW
 // =====================================================================
-import { supabase, STATE, $, qsa, escapeHtml, toast, hasRole, applyTheme, openModal, closeModal, bizFlags, applyBusinessModelNav } from './uganda-pos-core.js';
+import { supabase, STATE, $, qsa, escapeHtml, toast, hasRole, applyTheme, openModal, closeModal, bizFlags, applyBusinessModelNav, refreshRolePermissions } from './uganda-pos-core.js';
 import { BUSINESS_TYPES, seedDefaultsForType } from './uganda-pos-view-onboarding.js';
 
 export async function renderSettings(root) {
@@ -765,7 +765,7 @@ export async function renderSettings(root) {
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;">
         ${allPerms.map(p => `
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;padding:8px;background:var(--surface-2);border-radius:var(--radius-xs);cursor:pointer;">
-            <input type="checkbox" class="perm-check" value="${p}" ${role === 'admin' ? 'checked disabled' : ''} />
+            <input type="checkbox" class="perm-check" value="${p}" ${role === 'admin' || (STATE.rolePermissions?.[role] || []).includes(p) ? 'checked' : ''} ${role === 'admin' ? 'disabled' : ''} />
             ${p}
           </label>
         `).join('')}
@@ -775,9 +775,20 @@ export async function renderSettings(root) {
         <button class="btn btn-primary btn-block" id="er-save">Save Role</button>
       </div>
     `, { onMount: () => {
-      $('er-save').addEventListener('click', () => {
-        toast("Role permissions saved (stored locally for now)", "success");
+      $('er-save').addEventListener('click', async () => {
+        if (role === 'admin') { closeModal(); return; }
+        const perms = qsa('.perm-check').filter((c) => c.checked).map((c) => c.value);
+        if (!STATE.business?.id) { toast("No business context — permissions cannot be saved", "error"); return; }
+        const { error } = await supabase.from('role_permissions').upsert({
+          business_id: STATE.business.id,
+          role,
+          permissions: JSON.stringify(perms),
+        }, { onConflict: 'business_id,role' });
+        if (error) { toast("Save failed: " + error.message, "error"); return; }
+        await refreshRolePermissions();
+        toast("Role permissions saved — they apply from the next refresh", "success");
         closeModal();
+        renderSettings(root);
       });
     }});
   }));

@@ -5,12 +5,18 @@ import {
   supabase,
   STATE,
   $,
+  qsa,
   escapeHtml,
   fmtMoney,
   fmtDate,
   sanitizeCsvValue,
   toast,
+  openModal,
+  closeModal,
+  stockFor,
+  refreshSalesAgents,
 } from "./uganda-pos-core.js";
+import { logAuditAction } from "./uganda-pos-view-audit.js";
 
 function defaultRange() {
   const to = new Date();
@@ -203,6 +209,19 @@ export async function renderReports(root) {
       <button class="chip" data-tab="purchases">Purchase Analysis</button>
       <button class="chip" data-tab="tax">Tax (VAT) Report</button>
       <button class="chip" data-tab="expenses">Expense Report</button>
+      <button class="chip" data-tab="items">Items Report</button>
+      <button class="chip" data-tab="productsell">Product Sell Report</button>
+      <button class="chip" data-tab="prodpurchase">Product Purchase Report</button>
+      <button class="chip" data-tab="purchpay">Purchase Payment Report</button>
+      <button class="chip" data-tab="sellpay">Sell Payment Report</button>
+      <button class="chip" data-tab="stock">Stock Report</button>
+      <button class="chip" data-tab="adjustments">Stock Adjustment Report</button>
+      <button class="chip" data-tab="trending">Trending Products</button>
+      <button class="chip" data-tab="custgroups">Customer Groups Report</button>
+      <button class="chip" data-tab="purchsale">Purchase &amp; Sale</button>
+      <button class="chip" data-tab="register">Register Report</button>
+      <button class="chip" data-tab="agents">Sales Reps &amp; Commissions</button>
+      <button class="chip" data-tab="contacts">Supplier &amp; Customer Report</button>
     </div>
     <div id="report-content"></div>
   `;
@@ -226,6 +245,19 @@ export async function renderReports(root) {
     else if (activeTab === "purchases") await renderPurchasesTab(content, r);
     else if (activeTab === "tax") await renderTaxTab(content, r);
     else if (activeTab === "expenses") await renderExpensesTab(content, r);
+    else if (activeTab === "items") await renderItemsReport(content);
+    else if (activeTab === "productsell") await renderProductSellReport(content, r);
+    else if (activeTab === "prodpurchase") await renderProductPurchaseReport(content, r);
+    else if (activeTab === "purchpay") await renderPurchasePaymentsReport(content, r);
+    else if (activeTab === "sellpay") await renderSellPaymentsReport(content, r);
+    else if (activeTab === "stock") await renderStockReport(content);
+    else if (activeTab === "adjustments") await renderAdjustmentsReport(content, r);
+    else if (activeTab === "trending") await renderTrendingReport(content, r);
+    else if (activeTab === "custgroups") await renderCustomerGroupsReport(content, r);
+    else if (activeTab === "purchsale") await renderPurchaseSaleReport(content, r);
+    else if (activeTab === "register") await renderRegisterReport(content, r);
+    else if (activeTab === "agents") await renderAgentsReport(content, r);
+    else if (activeTab === "contacts") await renderContactsReport(content);
   }
 }
 
@@ -889,4 +921,630 @@ async function renderExpensesTab(output, range) {
       `expense-report-${$("expenses-from").value}-to-${$("expenses-to").value}.csv`,
     );
   }
+}
+
+// ── v29 REPORT SUITE ─────────────────────────────────────────────────
+// Shared helpers for the additional reports. Money is base currency.
+
+function kpiCard(label, value, delta = "", color = "") {
+  return `<div class="kpi-card"><div class="kpi-content"><div class="label">${label}</div><div class="value" ${color ? `style="color:${color};"` : ""}>${value}</div>${delta ? `<div class="delta">${delta}</div>` : ""}</div></div>`;
+}
+
+function rangedReportShell(output, prefix, range, title) {
+  output.innerHTML = `
+    <div class="card">${rangeFormHtml(prefix, range)}</div>
+    <div id="${prefix}-output"><div class="empty-state">Crunching numbers…</div></div>`;
+}
+
+function wireRanged(prefix, load, onExport) {
+  $(`${prefix}-run`).addEventListener("click", () => load());
+  $(`${prefix}-export`).addEventListener("click", () => onExport && onExport());
+  wireRangePresets(prefix, () => load());
+  return load();
+}
+
+function readRange(prefix) {
+  if (!rangeValid(prefix)) return null;
+  return { from: $(`${prefix}-from`).value, to: $(`${prefix}-to`).value };
+}
+
+function rpcRange(prefix) {
+  const r = readRange(prefix);
+  if (!r) return null;
+  return { ...r, fromTs: `${r.from}T00:00:00`, toTs: `${r.to}T23:59:59` };
+}
+
+// ── Items Report ─────────────────────────────────────────────────────
+async function renderItemsReport(output) {
+  const rows = [...(STATE.products || [])]
+    .map((p) => {
+      const stock = Number(stockFor(p.id) || 0);
+      return {
+        name: p.name, sku: p.sku || "", barcode: p.barcode || "",
+        category: STATE.categories.find((c) => c.id === p.category_id)?.name || "—",
+        unit: p.unit || "pc", stock,
+        cost: Number(p.cost_price || 0), price: Number(p.selling_price || 0),
+        wholesale: p.wholesale_price != null ? Number(p.wholesale_price) : null,
+        valueCost: stock * Number(p.cost_price || 0),
+        valueRetail: stock * Number(p.selling_price || 0),
+        low: stock <= Number(p.reorder_level || 0),
+      };
+    })
+    .sort((a, b) => b.valueCost - a.valueCost);
+  const totalCost = rows.reduce((a, r) => a + r.valueCost, 0);
+  const totalRetail = rows.reduce((a, r) => a + r.valueRetail, 0);
+  const lowCount = rows.filter((r) => r.low).length;
+  output.innerHTML = `
+    <div class="kpi-grid" style="margin-bottom:16px;">
+      ${kpiCard("Products", rows.length)}
+      ${kpiCard("Stock Value (at cost)", fmtMoney(totalCost))}
+      ${kpiCard("Stock Value (at selling)", fmtMoney(totalRetail))}
+      ${kpiCard("Low Stock", lowCount, "", lowCount ? "var(--danger)" : "")}
+    </div>
+    <div class="card">
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">Items
+        <button class="btn btn-secondary btn-sm" id="items-export">Export CSV</button></div>
+      <div class="table-wrap" style="max-height:560px;overflow-y:auto;"><table>
+        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Stock</th><th>Cost</th><th>Price</th><th>Wholesale</th><th>Value (cost)</th></tr></thead>
+        <tbody>${rows.length ? rows.map((r) => `<tr>
+          <td><b>${escapeHtml(r.name)}</b>${r.low ? ' <span class="badge badge-red">low</span>' : ""}</td>
+          <td>${escapeHtml(r.sku || r.barcode || "—")}</td>
+          <td>${escapeHtml(r.category)}</td>
+          <td>${r.stock} ${escapeHtml(r.unit)}</td>
+          <td>${fmtMoney(r.cost)}</td><td>${fmtMoney(r.price)}</td>
+          <td>${r.wholesale != null ? fmtMoney(r.wholesale) : "—"}</td>
+          <td>${fmtMoney(r.valueCost)}</td></tr>`).join("") : `<tr><td colspan="8"><div class="empty-state">No products yet.</div></td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+  $("items-export")?.addEventListener("click", () =>
+    downloadCsv(rows.map((r) => [r.name, r.sku, r.barcode, r.category, r.stock, r.cost, r.price, r.wholesale ?? "", r.valueCost]),
+      "Product,SKU,Barcode,Category,Stock,Cost,Selling Price,Wholesale,Value (cost)", "items-report.csv"));
+}
+
+// ── Product Sell Report ──────────────────────────────────────────────
+async function renderProductSellReport(output, range) {
+  rangedReportShell(output, "psell", range);
+  let last = [];
+  const load = async () => {
+    const r = rpcRange("psell");
+    if (!r) return;
+    const out = $("psell-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase.rpc("sales_by_product", {
+      p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs, p_limit: null, p_sort: "revenue",
+    });
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    const revenue = last.reduce((a, x) => a + Number(x.revenue || 0), 0);
+    const cost = last.reduce((a, x) => a + Number(x.cost || 0), 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Products Sold", last.length)}
+        ${kpiCard("Revenue", fmtMoney(revenue))}
+        ${kpiCard("Cost of Goods", fmtMoney(cost))}
+        ${kpiCard("Gross Profit", fmtMoney(revenue - cost), sharePct(revenue - cost, revenue) + " margin")}
+      </div>
+      <div class="card"><div class="card-title">Product Sell Report (${r.from} → ${r.to})</div>
+      <div class="table-wrap" style="max-height:560px;overflow-y:auto;"><table>
+        <thead><tr><th>Product</th><th>Qty Sold</th><th>Revenue</th><th>Cost</th><th>Profit</th><th>Margin</th></tr></thead>
+        <tbody>${last.length ? last.map((x) => { const profit = Number(x.revenue || 0) - Number(x.cost || 0); return `<tr>
+          <td><b>${escapeHtml(x.product_name || "—")}</b></td><td>${x.qty}</td>
+          <td>${fmtMoney(x.revenue)}</td><td>${fmtMoney(x.cost)}</td><td>${fmtMoney(profit)}</td>
+          <td>${sharePct(profit, Number(x.revenue || 0))}</td></tr>`; }).join("") : `<tr><td colspan="6"><div class="empty-state">No sales in this range.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("psell", load, () =>
+    downloadCsv(last.map((x) => [x.product_name, x.qty, Number(x.revenue || 0).toFixed(2), Number(x.cost || 0).toFixed(2)]),
+      "Product,Qty Sold,Revenue,Cost", "product-sell-report.csv"));
+}
+
+// ── Product Purchase Report ──────────────────────────────────────────
+async function renderProductPurchaseReport(output, range) {
+  rangedReportShell(output, "ppur", range);
+  let last = [];
+  const load = async () => {
+    const r = rpcRange("ppur");
+    if (!r) return;
+    const out = $("ppur-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase.rpc("purchases_by_product", {
+      p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs, p_limit: null,
+    });
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    const totalCost = last.reduce((a, x) => a + Number(x.total_cost || 0), 0);
+    const totalQty = last.reduce((a, x) => a + Number(x.qty || 0), 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Products Purchased", last.length)}
+        ${kpiCard("Units Bought", totalQty)}
+        ${kpiCard("Purchase Value", fmtMoney(totalCost))}
+      </div>
+      <div class="card"><div class="card-title">Product Purchase Report (${r.from} → ${r.to})</div>
+      <div class="table-wrap" style="max-height:560px;overflow-y:auto;"><table>
+        <thead><tr><th>Product</th><th>Qty Bought</th><th>Total Cost</th><th>Avg Unit Cost</th><th>Orders</th></tr></thead>
+        <tbody>${last.length ? last.map((x) => `<tr>
+          <td><b>${escapeHtml(x.product_name || "—")}</b></td><td>${x.qty}</td>
+          <td>${fmtMoney(x.total_cost)}</td>
+          <td>${Number(x.qty) > 0 ? fmtMoney(Number(x.total_cost) / Number(x.qty)) : "—"}</td>
+          <td>${x.orders}</td></tr>`).join("") : `<tr><td colspan="5"><div class="empty-state">No purchases in this range.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("ppur", load, () =>
+    downloadCsv(last.map((x) => [x.product_name, x.qty, Number(x.total_cost || 0).toFixed(2), x.orders]),
+      "Product,Qty Purchased,Total Cost,Orders", "product-purchase-report.csv"));
+}
+
+// ── Purchase Payment Report ──────────────────────────────────────────
+async function renderPurchasePaymentsReport(output, range) {
+  rangedReportShell(output, "ppay", range);
+  let last = [];
+  const load = async () => {
+    const r = readRange("ppay");
+    if (!r) return;
+    const out = $("ppay-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase
+      .from("supplier_payments")
+      .select("*, suppliers(name)")
+      .gte("created_at", `${r.from}T00:00:00`)
+      .lte("created_at", `${r.to}T23:59:59`)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    const total = last.reduce((a, x) => a + Number(x.amount || 0), 0);
+    const byMethod = {};
+    for (const x of last) byMethod[x.method || "unspecified"] = (byMethod[x.method || "unspecified"] || 0) + Number(x.amount || 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Payments Made", last.length)}
+        ${kpiCard("Total Paid to Suppliers", fmtMoney(total))}
+        ${kpiCard("Methods", Object.keys(byMethod).length)}
+      </div>
+      <div class="card"><div class="card-title">By Method</div>
+        ${Object.entries(byMethod).sort((a, b) => b[1] - a[1]).map(([m, v]) => `<div class="summary-row"><span style="text-transform:capitalize;">${escapeHtml(m)}</span><span>${fmtMoney(v)} (${sharePct(v, total)})</span></div>`).join("") || '<div class="empty-state">No payments in this range.</div>'}
+      </div>
+      <div class="card"><div class="card-title">Purchase Payments (${r.from} → ${r.to})</div>
+      <div class="table-wrap" style="max-height:440px;overflow-y:auto;"><table>
+        <thead><tr><th>Date</th><th>Supplier</th><th>Method</th><th>Reference</th><th>Amount</th></tr></thead>
+        <tbody>${last.map((x) => `<tr>
+          <td>${fmtDate(x.created_at)}</td><td>${escapeHtml(x.suppliers?.name || "—")}</td>
+          <td><span class="badge badge-gray">${escapeHtml(x.method || "—")}</span></td>
+          <td>${escapeHtml(x.reference || "—")}</td><td>${fmtMoney(x.amount)}</td></tr>`).join("")}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("ppay", load, () =>
+    downloadCsv(last.map((x) => [x.created_at, x.suppliers?.name || "", x.method || "", x.reference || "", Number(x.amount || 0).toFixed(2)]),
+      "Date,Supplier,Method,Reference,Amount", "purchase-payments-report.csv"));
+}
+
+// ── Sell Payment Report ──────────────────────────────────────────────
+async function renderSellPaymentsReport(output, range) {
+  rangedReportShell(output, "spay", range);
+  let last = [];
+  const load = async () => {
+    const r = rpcRange("spay");
+    if (!r) return;
+    const out = $("spay-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase.rpc("sales_by_payment_method", {
+      p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs,
+    });
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    const total = last.reduce((a, x) => a + Number(x.amount || 0), 0);
+    const count = last.reduce((a, x) => a + Number(x.payment_count || 0), 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Payments Received", count)}
+        ${kpiCard("Total Received", fmtMoney(total))}
+        ${kpiCard("Methods", last.length)}
+      </div>
+      <div class="card"><div class="card-title">Sell Payments by Method (${r.from} → ${r.to})</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Method</th><th>Payments</th><th>Amount</th><th>Share</th><th>Avg Payment</th></tr></thead>
+        <tbody>${last.length ? last.map((x) => `<tr>
+          <td style="text-transform:capitalize;"><b>${escapeHtml(x.method)}</b></td><td>${x.payment_count}</td>
+          <td>${fmtMoney(x.amount)}</td><td>${sharePct(Number(x.amount || 0), total)}</td>
+          <td>${Number(x.payment_count) > 0 ? fmtMoney(Number(x.amount) / Number(x.payment_count)) : "—"}</td></tr>`).join("") : `<tr><td colspan="5"><div class="empty-state">No payments in this range.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("spay", load, () =>
+    downloadCsv(last.map((x) => [x.method, x.payment_count, Number(x.amount || 0).toFixed(2)]),
+      "Method,Payments,Amount", "sell-payments-report.csv"));
+}
+
+// ── Stock Report ─────────────────────────────────────────────────────
+async function renderStockReport(output) {
+  const rows = (STATE.products || []).map((p) => {
+    const stock = Number(stockFor(p.id) || 0);
+    return { p, stock, valueCost: stock * Number(p.cost_price || 0), valueRetail: stock * Number(p.selling_price || 0), low: stock <= Number(p.reorder_level || 0) };
+  });
+  const totalCost = rows.reduce((a, r) => a + r.valueCost, 0);
+  const totalRetail = rows.reduce((a, r) => a + r.valueRetail, 0);
+  const lowRows = rows.filter((r) => r.low).sort((a, b) => a.stock - b.stock);
+  output.innerHTML = `
+    <div class="kpi-grid" style="margin-bottom:16px;">
+      ${kpiCard("Stock Value (cost)", fmtMoney(totalCost))}
+      ${kpiCard("Stock Value (selling)", fmtMoney(totalRetail))}
+      ${kpiCard("Potential Profit in Stock", fmtMoney(totalRetail - totalCost), sharePct(totalRetail - totalCost, totalRetail) + " of retail value")}
+      ${kpiCard("Out / Low Lines", lowRows.length, "", lowRows.length ? "var(--danger)" : "")}
+    </div>
+    <div class="grid-2" style="gap:16px;">
+      <div class="card"><div class="card-title">Low Stock / Reorder</div>
+        <div class="table-wrap" style="max-height:420px;overflow-y:auto;"><table>
+          <thead><tr><th>Product</th><th>Stock</th><th>Reorder Level</th><th>Cost</th></tr></thead>
+          <tbody>${lowRows.length ? lowRows.map((r) => `<tr>
+            <td><b>${escapeHtml(r.p.name)}</b></td><td>${r.stock} ${escapeHtml(r.p.unit || "pc")}</td>
+            <td>${r.p.reorder_level ?? 0}</td><td>${fmtMoney(r.p.cost_price)}</td></tr>`).join("") : `<tr><td colspan="4"><div class="empty-state">Nothing at or below reorder level.</div></td></tr>`}</tbody>
+        </table></div>
+      </div>
+      <div class="card"><div class="card-title">Top Stock by Value (cost)</div>
+        <div class="table-wrap" style="max-height:420px;overflow-y:auto;"><table>
+          <thead><tr><th>Product</th><th>Stock</th><th>Value</th></tr></thead>
+          <tbody>${[...rows].sort((a, b) => b.valueCost - a.valueCost).slice(0, 25).map((r) => `<tr>
+            <td><b>${escapeHtml(r.p.name)}</b></td><td>${r.stock}</td><td>${fmtMoney(r.valueCost)}</td></tr>`).join("") || `<tr><td colspan="3"><div class="empty-state">No stock.</div></td></tr>`}</tbody>
+        </table></div>
+      </div>
+    </div>`;
+}
+
+// ── Stock Adjustment Report ──────────────────────────────────────────
+async function renderAdjustmentsReport(output, range) {
+  rangedReportShell(output, "adjrep", range);
+  let last = [];
+  const load = async () => {
+    const r = readRange("adjrep");
+    if (!r) return;
+    const out = $("adjrep-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase
+      .from("stock_movements")
+      .select("*, products(name)")
+      .eq("business_id", STATE.business.id)
+      .eq("type", "adjustment")
+      .gte("created_at", `${r.from}T00:00:00`)
+      .lte("created_at", `${r.to}T23:59:59`)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    const qtyIn = last.filter((x) => Number(x.quantity) > 0).reduce((a, x) => a + Number(x.quantity), 0);
+    const qtyOut = last.filter((x) => Number(x.quantity) < 0).reduce((a, x) => a + Number(x.quantity), 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Adjustments", last.length)}
+        ${kpiCard("Stock Added", qtyIn)}
+        ${kpiCard("Stock Removed", qtyOut, "", qtyOut < 0 ? "var(--danger)" : "")}
+        ${kpiCard("Net Adjustment", qtyIn + qtyOut)}
+      </div>
+      <div class="card"><div class="card-title">Stock Adjustments (${r.from} → ${r.to})</div>
+      <div class="table-wrap" style="max-height:520px;overflow-y:auto;"><table>
+        <thead><tr><th>Date</th><th>Product</th><th>Quantity</th><th>Reference</th><th>Notes</th></tr></thead>
+        <tbody>${last.length ? last.map((x) => `<tr>
+          <td>${fmtDate(x.created_at)}</td><td><b>${escapeHtml(x.products?.name || "—")}</b></td>
+          <td style="color:${Number(x.quantity) < 0 ? "var(--danger)" : "var(--success)"};font-weight:700;">${Number(x.quantity) > 0 ? "+" : ""}${x.quantity}</td>
+          <td>${escapeHtml(x.reference || "—")}</td><td>${escapeHtml(x.notes || "—")}</td></tr>`).join("") : `<tr><td colspan="5"><div class="empty-state">No manual adjustments in this range.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("adjrep", load, () =>
+    downloadCsv(last.map((x) => [x.created_at, x.products?.name || "", x.quantity, x.reference || "", x.notes || ""]),
+      "Date,Product,Quantity,Reference,Notes", "stock-adjustment-report.csv"));
+}
+
+// ── Trending Products ────────────────────────────────────────────────
+async function renderTrendingReport(output, range) {
+  rangedReportShell(output, "trend", range);
+  let last = [];
+  const load = async () => {
+    const r = rpcRange("trend");
+    if (!r) return;
+    const out = $("trend-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase.rpc("trending_products", {
+      p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs, p_limit: 50,
+    });
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    out.innerHTML = `
+      <div class="card"><div class="card-title">Trending Products — vs previous period of equal length (${r.from} → ${r.to})</div>
+      <div class="table-wrap" style="max-height:560px;overflow-y:auto;"><table>
+        <thead><tr><th>Product</th><th>Qty (period)</th><th>Qty (prev)</th><th>Revenue</th><th>Revenue (prev)</th><th>Growth</th></tr></thead>
+        <tbody>${last.length ? last.map((x) => { const g = x.growth_pct == null ? null : Number(x.growth_pct); return `<tr>
+          <td><b>${escapeHtml(x.product_name || "—")}</b></td><td>${x.qty_current}</td><td>${x.qty_prev}</td>
+          <td>${fmtMoney(x.revenue_current)}</td><td>${fmtMoney(x.revenue_prev)}</td>
+          <td>${g == null ? '<span class="badge badge-blue">new</span>' : `<span class="badge ${g >= 0 ? "badge-green" : "badge-red"}">${g >= 0 ? "▲" : "▼"} ${Math.abs(g).toFixed(1)}%</span>`}</td></tr>`; }).join("") : `<tr><td colspan="6"><div class="empty-state">No sales in this range.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("trend", load, () =>
+    downloadCsv(last.map((x) => [x.product_name, x.qty_current, x.qty_prev, Number(x.revenue_current || 0).toFixed(2), Number(x.revenue_prev || 0).toFixed(2), x.growth_pct ?? ""]),
+      "Product,Qty Current,Qty Prev,Revenue Current,Revenue Prev,Growth %", "trending-products.csv"));
+}
+
+// ── Customer Groups Report ───────────────────────────────────────────
+async function renderCustomerGroupsReport(output, range) {
+  rangedReportShell(output, "cgrp", range);
+  let last = [];
+  const load = async () => {
+    const r = rpcRange("cgrp");
+    if (!r) return;
+    const out = $("cgrp-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase.rpc("sales_by_customer_group", {
+      p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs,
+    });
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    const revenue = last.reduce((a, x) => a + Number(x.revenue || 0), 0);
+    const roster = (STATE.customerGroups || []).map((g) => ({ name: g.name, members: STATE.customers.filter((c) => c.group_id === g.id).length, discount: g.discount_pct || 0 }));
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Groups Selling", last.length)}
+        ${kpiCard("Revenue", fmtMoney(revenue))}
+        ${kpiCard("Transactions", last.reduce((a, x) => a + Number(x.txn_count || 0), 0))}
+      </div>
+      <div class="card"><div class="card-title">Sales by Customer Group (${r.from} → ${r.to})</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Group</th><th>Customers</th><th>Transactions</th><th>Revenue</th><th>Share</th></tr></thead>
+        <tbody>${last.length ? last.map((x) => `<tr>
+          <td><b>${escapeHtml(x.group_name)}</b></td><td>${x.customers}</td><td>${x.txn_count}</td>
+          <td>${fmtMoney(x.revenue)}</td><td>${sharePct(Number(x.revenue || 0), revenue)}</td></tr>`).join("") : `<tr><td colspan="5"><div class="empty-state">No sales in this range.</div></td></tr>`}</tbody>
+      </table></div></div>
+      <div class="card"><div class="card-title">Group Roster</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Group</th><th>Members</th><th>Group Discount</th></tr></thead>
+        <tbody>${roster.length ? roster.map((g) => `<tr><td><b>${escapeHtml(g.name)}</b></td><td>${g.members}</td><td>${g.discount}%</td></tr>`).join("") : `<tr><td colspan="3"><div class="empty-state">No customer groups defined yet — add them under Customers.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("cgrp", load, () =>
+    downloadCsv(last.map((x) => [x.group_name, x.customers, x.txn_count, Number(x.revenue || 0).toFixed(2)]),
+      "Group,Customers,Transactions,Revenue", "customer-groups-report.csv"));
+}
+
+// ── Purchase & Sale (combined) ───────────────────────────────────────
+async function renderPurchaseSaleReport(output, range) {
+  rangedReportShell(output, "pscombined", range);
+  let lastRow = null;
+  const load = async () => {
+    const r = rpcRange("pscombined");
+    if (!r) return;
+    const out = $("pscombined-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const [{ data: summary }, { data: purchases }, { count: poCount }] = await Promise.all([
+      supabase.rpc("sales_summary", { p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs }),
+      supabase.rpc("purchases_by_product", { p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs, p_limit: null }),
+      supabase.from("purchase_orders").select("id", { count: "exact", head: true })
+        .eq("business_id", STATE.business.id)
+        .gte("created_at", r.fromTs).lte("created_at", r.toTs),
+    ]);
+    const revenue = Number(summary?.total_sales || 0);
+    const cogs = Number(summary?.cogs || 0);
+    const purchaseValue = (purchases || []).reduce((a, x) => a + Number(x.total_cost || 0), 0);
+    lastRow = [["Sales revenue", revenue], ["COGS", cogs], ["Gross profit", Number(summary?.gross_profit || 0)], ["Purchases from suppliers", purchaseValue], ["Purchase orders", poCount || 0], ["Sales transactions", Number(summary?.txn_count || 0)]];
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Sales Revenue", fmtMoney(revenue))}
+        ${kpiCard("Gross Profit", fmtMoney(summary?.gross_profit || 0), sharePct(Number(summary?.gross_profit || 0), revenue) + " margin")}
+        ${kpiCard("Purchases (supplier cost)", fmtMoney(purchaseValue), `${poCount || 0} orders`)}
+        ${kpiCard("Stock Movement (purchases − COGS)", fmtMoney(purchaseValue - cogs), purchaseValue >= cogs ? "stock built up" : "stock drawn down")}
+      </div>
+      <div class="card"><div class="card-title">Combined Purchase &amp; Sale (${r.from} → ${r.to})</div>
+        ${lastRow.map(([label, v]) => `<div class="summary-row"><span>${label}</span><span>${label === "Purchase orders" || label === "Sales transactions" ? v : fmtMoney(v)}</span></div>`).join("")}
+      </div>`;
+  };
+  await wireRanged("pscombined", load, () => lastRow && downloadCsv(lastRow, "Measure,Value", "purchase-and-sale.csv"));
+}
+
+// ── Register Report (cash shifts) ────────────────────────────────────
+async function renderRegisterReport(output, range) {
+  rangedReportShell(output, "regrep", range);
+  let last = [];
+  const load = async () => {
+    const r = readRange("regrep");
+    if (!r) return;
+    const out = $("regrep-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const [{ data: shifts, error }, { data: cashiers }] = await Promise.all([
+      supabase.from("cash_shifts").select("*, cashier:app_users!cashier_id(full_name)")
+        .eq("business_id", STATE.business.id)
+        .gte("opened_at", `${r.from}T00:00:00`).lte("opened_at", `${r.to}T23:59:59`)
+        .order("opened_at", { ascending: false }).limit(200),
+      supabase.rpc("sales_by_cashier", { p_business_id: STATE.business.id, p_from: `${r.from}T00:00:00`, p_to: `${r.to}T23:59:59` }),
+    ]);
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load register report: ${escapeHtml(error.message)}</div>`; return; }
+    last = shifts || [];
+    const closed = last.filter((s) => s.status === "closed");
+    const totalExpected = closed.reduce((a, s) => a + Number(s.expected_cash || 0), 0);
+    const totalCounted = closed.reduce((a, s) => a + Number(s.counted_cash || 0), 0);
+    const totalVariance = closed.reduce((a, s) => a + Number(s.variance || 0), 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Shifts", last.length)}
+        ${kpiCard("Expected Cash (closed shifts)", fmtMoney(totalExpected))}
+        ${kpiCard("Counted Cash", fmtMoney(totalCounted))}
+        ${kpiCard("Net Variance", fmtMoney(totalVariance), "", totalVariance !== 0 ? "var(--danger)" : "")}
+      </div>
+      <div class="card"><div class="card-title">Cash Shifts (${r.from} → ${r.to})</div>
+      <div class="table-wrap" style="max-height:440px;overflow-y:auto;"><table>
+        <thead><tr><th>Opened</th><th>Cashier</th><th>Float</th><th>Expected</th><th>Counted</th><th>Variance</th><th>Status</th></tr></thead>
+        <tbody>${last.length ? last.map((s) => `<tr>
+          <td>${fmtDate(s.opened_at)}</td><td>${escapeHtml(s.cashier?.full_name || "—")}</td>
+          <td>${fmtMoney(s.opening_float || 0)}</td>
+          <td>${s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"}</td>
+          <td>${s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"}</td>
+          <td style="color:${Number(s.variance || 0) !== 0 ? "var(--danger)" : "var(--success)"};font-weight:700;">${s.variance != null ? fmtMoney(s.variance) : "—"}</td>
+          <td><span class="badge ${s.status === "open" ? "badge-green" : "badge-gray"}">${s.status}</span></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty-state">No shifts in this range. Open a shift from the POS to start tracking the drawer.</div></td></tr>`}</tbody>
+      </table></div></div>
+      <div class="card"><div class="card-title">Sales by Cashier</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Cashier</th><th>Transactions</th><th>Revenue</th><th>Items</th></tr></thead>
+        <tbody>${(cashiers || []).map((c) => `<tr><td><b>${escapeHtml(c.cashier_name)}</b></td><td>${c.txns}</td><td>${fmtMoney(c.revenue)}</td><td>${c.items}</td></tr>`).join("") || `<tr><td colspan="4"><div class="empty-state">No sales in this range.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("regrep", load, () =>
+    downloadCsv(last.map((s) => [s.opened_at, s.cashier?.full_name || "", s.opening_float || 0, s.expected_cash ?? "", s.counted_cash ?? "", s.variance ?? "", s.status]),
+      "Opened,Cashier,Float,Expected,Counted,Variance,Status", "register-report.csv"));
+}
+
+// ── Sales Reps & Commissions ─────────────────────────────────────────
+async function renderAgentsReport(output, range) {
+  const { data: agentsData } = await supabase.from("sales_agents").select("*").eq("business_id", STATE.business.id).order("name");
+  const agents = agentsData || [];
+  output.innerHTML = `
+    <div class="card">
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">Sales Agents
+        <button class="btn btn-primary btn-sm" id="agent-add-btn">+ Add Agent</button></div>
+      <p class="help-text" style="margin-bottom:10px;">Pick an agent at the POS on a sale; commission accrues automatically at their rate. Mark payouts paid below.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Name</th><th>Phone</th><th>Code</th><th>Commission</th><th>Status</th><th></th></tr></thead>
+        <tbody>${agents.length ? agents.map((a) => `<tr>
+          <td><b>${escapeHtml(a.name)}</b></td><td>${escapeHtml(a.phone || "—")}</td><td>${escapeHtml(a.code || "—")}</td>
+          <td>${a.commission_pct}%</td>
+          <td><span class="badge ${a.is_active === false ? "badge-gray" : "badge-green"}">${a.is_active === false ? "inactive" : "active"}</span></td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-secondary btn-sm" data-agent-edit="${a.id}">Edit</button>
+            <button class="btn btn-ghost btn-sm" data-agent-toggle="${a.id}">${a.is_active === false ? "Activate" : "Deactivate"}</button>
+          </td></tr>`).join("") : `<tr><td colspan="6"><div class="empty-state">No sales agents yet.</div></td></tr>`}</tbody>
+      </table></div>
+    </div>
+    <div id="agents-range-card"></div>
+    <div id="agents-output"></div>`;
+
+  const openAgentModal = (a) => {
+    const editing = !!a;
+    openModal(`
+      <div class="modal-title-row"><h3>${editing ? "Edit" : "Add"} Sales Agent</h3></div>
+      <div class="field"><label>Full Name *</label><input id="ag-name" value="${escapeHtml(a?.name || "")}" /></div>
+      <div class="field-row">
+        <div class="field"><label>Phone</label><input id="ag-phone" value="${escapeHtml(a?.phone || "")}" /></div>
+        <div class="field"><label>Code</label><input id="ag-code" value="${escapeHtml(a?.code || "")}" placeholder="e.g. AG-01" /></div>
+      </div>
+      <div class="field"><label>Commission % of sale total</label><input id="ag-rate" type="number" step="0.01" min="0" value="${a?.commission_pct ?? 0}" /></div>
+      <div class="flex gap" style="margin-top:14px;">
+        <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
+        <button class="btn btn-primary btn-block" id="ag-save">${editing ? "Save Changes" : "Add Agent"}</button>
+      </div>`, { onMount: () => {
+      $("ag-save").addEventListener("click", async () => {
+        const name = $("ag-name").value.trim();
+        if (!name) { toast("Name is required", "error"); return; }
+        const record = {
+          business_id: STATE.business.id,
+          name,
+          phone: $("ag-phone").value.trim() || null,
+          code: $("ag-code").value.trim() || null,
+          commission_pct: parseFloat($("ag-rate").value) || 0,
+          is_active: true,
+        };
+        const query = editing
+          ? supabase.from("sales_agents").update(record).eq("id", a.id)
+          : supabase.from("sales_agents").insert(record);
+        const { error } = await query;
+        if (error) { toast("Save failed: " + error.message, "error"); return; }
+        toast(editing ? "Agent updated" : "Agent added", "success");
+        logAuditAction({ action: editing ? "update" : "create", entityType: "sales_agent", entityId: editing ? a.id : null, entityName: name, newValue: record });
+        await refreshSalesAgents();
+        closeModal();
+        renderAgentsReport(output, range);
+      });
+    }});
+  };
+
+  $("agent-add-btn")?.addEventListener("click", () => openAgentModal(null));
+  qsa("[data-agent-edit]", output).forEach((b) => b.addEventListener("click", () => openAgentModal(agents.find((x) => x.id === b.dataset.agentEdit))));
+  qsa("[data-agent-toggle]", output).forEach((b) => b.addEventListener("click", async () => {
+    const a = agents.find((x) => x.id === b.dataset.agentToggle);
+    if (!a) return;
+    const { error } = await supabase.from("sales_agents").update({ is_active: a.is_active === false }).eq("id", a.id);
+    if (error) { toast("Update failed: " + error.message, "error"); return; }
+    await refreshSalesAgents();
+    renderAgentsReport(output, range);
+  }));
+
+  const rangeHost = $("agents-range-card");
+  rangeHost.innerHTML = `<div class="card">${rangeFormHtml("agents", range)}</div>`;
+  let lastSummary = [];
+  const load = async () => {
+    const r = rpcRange("agents");
+    if (!r) return;
+    const out = $("agents-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const [{ data: summary }, { data: commissions }] = await Promise.all([
+      supabase.rpc("sales_by_agent", { p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs }),
+      supabase.from("commissions").select("*, sales_agents(name), sales(sale_number, grand_total_base)")
+        .eq("business_id", STATE.business.id)
+        .gte("created_at", r.fromTs).lte("created_at", r.toTs)
+        .order("created_at", { ascending: false }).limit(100),
+    ]);
+    lastSummary = summary || [];
+    const pending = (commissions || []).filter((c) => c.status === "pending");
+    const pendingTotal = pending.reduce((a, c) => a + Number(c.amount || 0), 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Agents Selling", lastSummary.length)}
+        ${kpiCard("Commission Accrued", fmtMoney(lastSummary.reduce((a, x) => a + Number(x.commission_amount || 0), 0)))}
+        ${kpiCard("Commission Paid", fmtMoney(lastSummary.reduce((a, x) => a + Number(x.paid_amount || 0), 0)))}
+        ${kpiCard("Pending Payouts", fmtMoney(pendingTotal), `${pending.length} sale(s)`)}
+      </div>
+      <div class="card"><div class="card-title">Sales by Agent (${r.from} → ${r.to})</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Agent</th><th>Rate</th><th>Sales</th><th>Revenue</th><th>Commission</th><th>Paid</th></tr></thead>
+        <tbody>${lastSummary.length ? lastSummary.map((x) => `<tr>
+          <td><b>${escapeHtml(x.agent_name)}</b></td><td>${x.commission_pct}%</td><td>${x.sales_count}</td>
+          <td>${fmtMoney(x.revenue)}</td><td>${fmtMoney(x.commission_amount)}</td><td>${fmtMoney(x.paid_amount)}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty-state">No agent-attributed sales in this range. Select an agent at the POS when ringing up a sale.</div></td></tr>`}</tbody>
+      </table></div></div>
+      <div class="card"><div class="card-title">Commission Payouts</div>
+      <div class="table-wrap" style="max-height:420px;overflow-y:auto;"><table>
+        <thead><tr><th>Date</th><th>Agent</th><th>Sale</th><th>Sale Total</th><th>Commission</th><th>Status</th><th></th></tr></thead>
+        <tbody>${(commissions || []).length ? commissions.map((c) => `<tr>
+          <td>${fmtDate(c.created_at)}</td><td>${escapeHtml(c.sales_agents?.name || "—")}</td>
+          <td>${escapeHtml(c.sales?.sale_number || "—")}</td><td>${fmtMoney(c.sales?.grand_total_base || 0)}</td>
+          <td>${fmtMoney(c.amount)}</td>
+          <td><span class="badge ${c.status === "paid" ? "badge-green" : c.status === "pending" ? "badge-yellow" : "badge-gray"}">${c.status}</span></td>
+          <td>${c.status === "pending" ? `<button class="btn btn-primary btn-sm" data-pay="${c.id}">Mark Paid</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty-state">No commissions in this range.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+    qsa("[data-pay]", out).forEach((b) => b.addEventListener("click", async () => {
+      const { error } = await supabase.from("commissions").update({ status: "paid", paid_at: new Date().toISOString() }).eq("id", b.dataset.pay);
+      if (error) { toast("Could not mark paid: " + error.message, "error"); return; }
+      toast("Commission marked paid", "success");
+      load();
+    }));
+  };
+  await wireRanged("agents", load, () =>
+    downloadCsv(lastSummary.map((x) => [x.agent_name, x.commission_pct, x.sales_count, Number(x.revenue || 0).toFixed(2), Number(x.commission_amount || 0).toFixed(2), Number(x.paid_amount || 0).toFixed(2)]),
+      "Agent,Rate %,Sales,Revenue,Commission,Paid", "sales-reps-commissions.csv"));
+}
+
+// ── Supplier & Customer Report (AR/AP outstanding) ───────────────────
+async function renderContactsReport(output) {
+  const { data: suppliers } = await supabase.from("suppliers").select("*").eq("business_id", STATE.business.id).order("balance", { ascending: false });
+  const customers = [...(STATE.customers || [])].sort((a, b) => Number(b.balance || 0) - Number(a.balance || 0));
+  const supplierRows = (suppliers || []).filter((s) => Number(s.balance || 0) !== 0);
+  const customerRows = customers.filter((c) => Number(c.balance || 0) !== 0);
+  const arTotal = customerRows.reduce((a, c) => a + Number(c.balance || 0), 0);
+  const apTotal = supplierRows.reduce((a, s) => a + Number(s.balance || 0), 0);
+  output.innerHTML = `
+    <div class="kpi-grid" style="margin-bottom:16px;">
+      ${kpiCard("Receivables (customers owe you)", fmtMoney(arTotal), `${customerRows.length} customer(s) owing`)}
+      ${kpiCard("Payables (you owe suppliers)", fmtMoney(apTotal), `${supplierRows.length} supplier(s)`)}
+      ${kpiCard("Net Position", fmtMoney(arTotal - apTotal), arTotal >= apTotal ? "receivables cover payables" : "payables exceed receivables")}
+    </div>
+    <div class="grid-2" style="gap:16px;">
+      <div class="card"><div class="card-title">Customer Balances (receivables)</div>
+        <div class="table-wrap" style="max-height:480px;overflow-y:auto;"><table>
+          <thead><tr><th>Customer</th><th>Phone</th><th>Balance</th></tr></thead>
+          <tbody>${customerRows.length ? customerRows.map((c) => `<tr>
+            <td><b>${escapeHtml(c.name)}</b></td><td>${escapeHtml(c.phone || "—")}</td>
+            <td><span class="badge ${Number(c.balance) > 0 ? "badge-yellow" : "badge-green"}">${fmtMoney(c.balance || 0)}</span></td></tr>`).join("") : `<tr><td colspan="3"><div class="empty-state">No outstanding customer balances.</div></td></tr>`}</tbody>
+        </table></div>
+      </div>
+      <div class="card"><div class="card-title">Supplier Balances (payables)</div>
+        <div class="table-wrap" style="max-height:480px;overflow-y:auto;"><table>
+          <thead><tr><th>Supplier</th><th>Phone</th><th>Balance</th></tr></thead>
+          <tbody>${supplierRows.length ? supplierRows.map((s) => `<tr>
+            <td><b>${escapeHtml(s.name)}</b></td><td>${escapeHtml(s.phone || "—")}</td>
+            <td><span class="badge ${Number(s.balance) > 0 ? "badge-yellow" : "badge-green"}">${fmtMoney(s.balance || 0)}</span></td></tr>`).join("") : `<tr><td colspan="3"><div class="empty-state">No outstanding supplier balances.</div></td></tr>`}</tbody>
+        </table></div>
+      </div>
+    </div>`;
 }

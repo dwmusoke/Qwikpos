@@ -14,6 +14,7 @@ import {
   fmtMoney,
   hasFeature,
   hasRole,
+  roleCanAccessModule,
   lowStockProducts,
   loadNotifications,
   subscribeToNotifications,
@@ -100,6 +101,17 @@ const ACCOUNTANT_ROUTES = new Set([
   "notifications", "notifications_center", "profile", "billing",
 ]);
 
+// Route -> permission-module key (Settings role_permissions, v29).
+// Routes not listed here are always reachable (dashboard, profile...).
+const ROUTE_MODULE = {
+  pos: "pos", sales: "sales", invoices: "sales", products: "products",
+  inventory: "inventory", customers: "customers", suppliers: "suppliers",
+  purchases: "purchases", reports: "reports", bi: "reports",
+  accounting: "accounting", efris: "efris", quotations: "quotations",
+  orders: "orders", deliveries: "orders", hrm: "hrm", settings: "settings",
+  admin: "admin", "sandbox-admin": "admin",
+};
+
 const ROUTES = {
   dashboard: { title: "Dashboard", render: lazyRoute("./uganda-pos-view-dashboard.js", "renderDashboard") },
   pos: { title: "Sell (POS)", render: lazyRoute("./uganda-pos-view-pos.js", "renderPOS") },
@@ -159,6 +171,11 @@ async function navigateTo(route) {
     route = "billing";
   }
   if (STATE.appUser?.role === "accountant" && !ACCOUNTANT_ROUTES.has(route)) {
+    route = "dashboard";
+  }
+  const moduleKey = ROUTE_MODULE[route];
+  if (moduleKey && !roleCanAccessModule(moduleKey)) {
+    toast(`Your role does not have access to ${ROUTES[route].title}.`, "default", 3500);
     route = "dashboard";
   }
 
@@ -256,6 +273,10 @@ function wireShell() {
       return;
     }
     if (STATE.appUser?.role === "accountant" && route && !ACCOUNTANT_ROUTES.has(route)) {
+      link.style.display = "none";
+      return;
+    }
+    if (route && ROUTE_MODULE[route] && !roleCanAccessModule(ROUTE_MODULE[route])) {
       link.style.display = "none";
       return;
     }

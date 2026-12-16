@@ -19,6 +19,13 @@ import { getReceiptShareLink, buildEscPosReceipt, sendEscPos,
   hasFeature,
   stockFor,
   refreshProducts,
+  effectiveUnitPriceBase,
+  refreshOpenShift,
+  toBase,
+  buildEfrisPayload,
+  queueOfflineSale,
+  queueOfflineEfris,
+  lowStockProducts,
   createNotification,
   isValidUgandaTin,
   tinValidationError,
@@ -47,6 +54,8 @@ let posDeliveryCost = 0;
 let posContactPhone = "";
 let posContactEmail = "";
 let posTaxEnabled = true;
+let posAgentId = null; // selected sales agent for this sale (v29)
+let posRoot = null; // last render root (for shift open/close re-renders)
 
 function taxRateFor(code) {
   const t = STATE.taxCategories.find((t) => t.code === code);
@@ -115,10 +124,12 @@ function cartTotals() {
 }
 
 export async function renderPOS(root) {
+  posRoot = root;
   posSaleCurrency = hasFeature("multi_currency")
     ? STATE.displayCurrency
     : STATE.business.base_currency;
   if (!posBranchId && STATE.branch) posBranchId = STATE.branch.id;
+  await maybeResumeHeldSale();
   root.innerHTML = `
     <div class="pos-layout">
       <div class="pos-catalog">
@@ -141,6 +152,7 @@ export async function renderPOS(root) {
       <div class="cart-panel">
         <div class="cart-header">
           <b>${posMode === "quotation" ? "New Quotation" : "Current Sale"}</b>
+          <button class="btn btn-ghost btn-sm" id="pos-drafts-btn">🗂️ Drafts</button>
           <button class="btn btn-ghost btn-sm" id="pos-clear-cart" data-i18n="pos.clear">Clear</button>
         </div>
 
@@ -165,6 +177,21 @@ export async function renderPOS(root) {
                 <button class="btn btn-secondary btn-sm" id="pos-customer-add-btn" title="Add new customer" style="padding:0 10px;">+ New</button>
               </div>
               <div id="pos-customer-dropdown" style="display:none;position:absolute;top:100%;left:0;right:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-xs);max-height:160px;overflow-y:auto;z-index:100;box-shadow:var(--shadow-md);"></div>
+            </div>
+
+            <div class="field" style="margin-bottom:0;">
+              <label>🧑‍💼 Sales Agent</label>
+              <select id="pos-agent-select">
+                <option value="">— No agent —</option>
+                ${(STATE.salesAgents || []).map((a) => `<option value="${a.id}" ${a.id === posAgentId ? "selected" : ""}>${escapeHtml(a.name)} (${a.commission_pct}%)</option>`).join("")}
+              </select>
+            </div>
+
+            <div class="field" style="margin-bottom:0;">
+              <label>🔐 Cash Shift</label>
+              ${STATE.openShift
+                ? `<div style="display:flex;gap:6px;align-items:center;"><span class="badge badge-green" style="flex:1;text-align:center;">Open · float ${fmtMoney(STATE.openShift.opening_float || 0)}</span><button class="btn btn-secondary btn-sm" id="pos-shift-close-btn">Close Shift</button></div>`
+                : `<button class="btn btn-secondary btn-block" id="pos-shift-open-btn">Open Shift</button>`}
             </div>
 
             <div class="field" style="margin-bottom:0;">
@@ -340,6 +367,14 @@ export async function renderPOS(root) {
   $("pos-delivery-location")?.addEventListener("input", (e) => {
     posDeliveryLocation = e.target.value;
   });
+
+  // --- Agent / shift / drafts (v29) ---
+  $("pos-agent-select")?.addEventListener("change", (e) => {
+    posAgentId = e.target.value || null;
+  });
+  $("pos-shift-open-btn")?.addEventListener("click", openShiftModal);
+  $("pos-shift-close-btn")?.addEventListener("click", closeShiftModal);
+  $("pos-drafts-btn")?.addEventListener("click", openHeldDraftsModal);
 }
 
 function renderProductGrid() {
@@ -465,6 +500,7 @@ function setupCustomerSearch() {
           STATE.cartCustomerId = opt.dataset.id;
           input.value = STATE.customers.find((c) => c.id === opt.dataset.id)?.name || "";
           dropdown.style.display = "none";
+          repriceCartForCustomer();
           renderCart();
         }),
       );
@@ -523,6 +559,7 @@ async function openAddCustomerModal() {
         if (error) { toast("Failed: " + error.message, "error"); return; }
         STATE.customers.push(data);
         STATE.cartCustomerId = data.id;
+        repriceCartForCustomer();
         const input = $("pos-customer-input");
         if (input) input.value = data.name;
         closeModal();
@@ -610,7 +647,7 @@ function addToCart(productId, qty = 1) {
       name: product.name,
       imageUrl: product.image_url || null,
       qty: addQty,
-      unitPriceBase: Number(product.selling_price),
+      unitPriceBase: effectiveUnitPriceBase(product, STATE.customers.find((c) => c.id === STATE.cartCustomerId) || null),
       taxCode: product.tax_category_code || "VAT",
       discount: 0,
       batchNumber: null,
@@ -628,7 +665,7 @@ function openQtyPicker(productId) {
   const existing = STATE.cart.find((i) => i.productId === productId);
   let currentQty = existing ? existing.qty : 1;
   const maxQty = stock !== undefined && stock > 0 ? stock : 999;
-  const unitPrice = fromBase(product.selling_price, posSaleCurrency);
+  const unitPrice = fromBase(effectiveUnitPriceBase(product, STATE.customers.find((c) => c.id === STATE.cartCustomerId) || null), posSaleCurrency);
 
   const overlay = document.createElement("div");
   overlay.className = "qty-picker-overlay";
@@ -853,9 +890,7 @@ function renderCart() {
     });
   const holdBtn = $("pos-hold-btn");
   if (holdBtn)
-    holdBtn.addEventListener("click", () => {
-      toast("Sale held. (Kept in this browser tab only.)", "default");
-    });
+    holdBtn.addEventListener("click", () => holdCurrentSale());
 }
 
 function changeQty(productId, delta) {
@@ -1060,6 +1095,244 @@ function openCheckoutModal() {
   );
 }
 
+
+// ---------------------------------------------------------------------
+// Price-group repricing, cash shifts, held drafts (v29)
+// ---------------------------------------------------------------------
+function repriceCartForCustomer() {
+  const customer = STATE.customers.find((c) => c.id === STATE.cartCustomerId) || null;
+  for (const item of STATE.cart) {
+    const product = STATE.products.find((p) => p.id === item.productId);
+    if (product) item.unitPriceBase = effectiveUnitPriceBase(product, customer);
+  }
+}
+
+async function holdCurrentSale() {
+  if (!STATE.cart.length) return;
+  const { lines, subtotal, totalDiscount, vatTotal, finalTotal } = cartTotals();
+  const exchangeRate = STATE.rates[posSaleCurrency] ?? 1;
+  try {
+    const { data: saleNumberData } = await supabase.rpc("next_sale_number");
+    const saleNumber = saleNumberData || `HOLD-${Date.now()}`;
+    const { data: held, error } = await supabase
+      .from("sales")
+      .insert({
+        business_id: STATE.business.id,
+        branch_id: posBranchId || STATE.branch?.id,
+        sale_number: saleNumber,
+        customer_id: STATE.cartCustomerId || null,
+        agent_id: posAgentId || null,
+        shift_id: STATE.openShift?.id || null,
+        cashier_id: STATE.appUser.id,
+        currency_code: posSaleCurrency,
+        exchange_rate: exchangeRate,
+        subtotal,
+        discount_total: totalDiscount,
+        vat_total: vatTotal,
+        grand_total: finalTotal,
+        grand_total_base: toBase(finalTotal, posSaleCurrency),
+        status: "held",
+        payment_status: "unpaid",
+        sale_type: "retail",
+        delivery: posDelivery,
+        delivery_address: posDelivery ? posDeliveryAddress : null,
+        delivery_location: posDelivery ? posDeliveryLocation : null,
+        contact_phone: posContactPhone || null,
+        contact_email: posContactEmail || null,
+        notes: "Held draft",
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    const { error: itemsErr } = await supabase.from("sale_items").insert(
+      lines.map((l) => ({
+        sale_id: held.id,
+        product_id: l.productId,
+        product_name: l.name,
+        quantity: l.qty,
+        unit_price: l.unitPrice,
+        cost_price: Number(STATE.products.find((p) => p.id === l.productId)?.cost_price || 0),
+        discount: Math.round((l.lineGross - l.netLine + Number.EPSILON) * 100) / 100,
+        tax_category_code: l.taxCode,
+        vat_rate: l.vatRate,
+        vat_amount: l.vatAmount,
+        line_total: l.netLine,
+      })),
+    );
+    if (itemsErr) throw itemsErr;
+    STATE.cart = [];
+    STATE.cartCouponCode = null;
+    STATE.cartCouponDiscount = 0;
+    posDiscountInput = 0;
+    posRedeemPoints = 0;
+    renderCart();
+    renderProductGrid();
+    logAuditAction({ action: "hold", entityType: "sale", entityId: held.id, entityName: saleNumber, newValue: { grand_total: finalTotal } });
+    toast("Sale held — find it under Drafts to resume.", "success");
+  } catch (e) {
+    toast("Could not hold sale: " + (e.message || e), "error");
+  }
+}
+
+async function loadHeldSaleIntoCart(sale) {
+  const { data: items, error } = await supabase
+    .from("sale_items")
+    .select("*")
+    .eq("sale_id", sale.id);
+  if (error) throw error;
+  const fx = Number(sale.exchange_rate || 1);
+  STATE.cart = (items || []).map((it) => ({
+    productId: it.product_id,
+    name: it.product_name,
+    imageUrl: null,
+    qty: Number(it.quantity),
+    unitPriceBase: Math.round(Number(it.unit_price) * fx * 100) / 100,
+    taxCode: it.tax_category_code || "VAT",
+    discount: Number(it.discount || 0),
+    batchNumber: null,
+    expiryDate: null,
+  }));
+  STATE.cartCustomerId = sale.customer_id || null;
+  STATE.cartCouponCode = null;
+  STATE.cartCouponDiscount = 0;
+  posDiscountInput = 0;
+  posRedeemPoints = 0;
+  posAgentId = sale.agent_id || null;
+  if (sale.branch_id) posBranchId = sale.branch_id;
+  if (sale.currency_code && STATE.rates[sale.currency_code] != null) posSaleCurrency = sale.currency_code;
+  posDelivery = !!sale.delivery;
+  posDeliveryAddress = sale.delivery_address || "";
+  posDeliveryLocation = sale.delivery_location || "";
+  posContactPhone = sale.contact_phone || "";
+  posContactEmail = sale.contact_email || "";
+  // The draft is consumed by resuming: delete the held row (items cascade).
+  // Checking out creates a fresh completed sale, which deducts stock then.
+  await supabase.from("sales").delete().eq("id", sale.id);
+  repriceCartForCustomer();
+}
+
+async function maybeResumeHeldSale() {
+  const id = sessionStorage.getItem("ugpos_resume_held");
+  if (!id) return;
+  sessionStorage.removeItem("ugpos_resume_held");
+  try {
+    const { data: sale } = await supabase.from("sales").select("*").eq("id", id).maybeSingle();
+    if (sale && sale.status === "held") {
+      await loadHeldSaleIntoCart(sale);
+      toast("Draft resumed into the cart.", "success");
+    }
+  } catch (e) {
+    console.warn("Resume held sale failed:", e);
+  }
+}
+
+async function openHeldDraftsModal() {
+  openModal(`<div class="modal-title-row"><h3>🗂️ Held Drafts</h3></div><div class="empty-state">Loading…</div>`, { large: true });
+  const { data, error } = await supabase
+    .from("sales")
+    .select("*, customers(name)")
+    .eq("business_id", STATE.business.id)
+    .eq("status", "held")
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) { toast("Could not load drafts: " + error.message, "error"); return; }
+  const drafts = data || [];
+  const body = document.querySelector(".modal .modal-body") || document.querySelector(".modal");
+  const host = body || document;
+  host.innerHTML = `
+    <div class="modal-title-row"><h3>🗂️ Held Drafts (${drafts.length})</h3></div>
+    ${drafts.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Draft</th><th>Date</th><th>Customer</th><th>Total</th><th></th></tr></thead>
+      <tbody>${drafts.map((d) => `<tr>
+        <td><b>${escapeHtml(d.sale_number)}</b></td>
+        <td>${fmtDate(d.created_at)}</td>
+        <td>${escapeHtml(d.customers?.name || "Walk-in")}</td>
+        <td>${fmtMoney(d.grand_total_base || d.grand_total || 0)}</td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-primary btn-sm" data-resume="${d.id}">Resume</button>
+          <button class="btn btn-ghost btn-sm" data-delete-draft="${d.id}">Delete</button>
+        </td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="empty-state">No held drafts. Use “Hold Sale” at the till to park a cart here.</div>`}
+    <button class="btn btn-secondary btn-block" data-close-modal style="margin-top:12px;">Close</button>`;
+  host.querySelectorAll("[data-resume]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const sale = drafts.find((d) => d.id === btn.dataset.resume);
+      if (!sale) return;
+      closeModal();
+      try {
+        await loadHeldSaleIntoCart(sale);
+        if (posRoot) renderPOS(posRoot);
+        toast("Draft resumed into the cart.", "success");
+      } catch (e) {
+        toast("Could not resume draft: " + (e.message || e), "error");
+      }
+    }),
+  );
+  host.querySelectorAll("[data-delete-draft]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("Delete this held draft?")) return;
+      const { error: delErr } = await supabase.from("sales").delete().eq("id", btn.dataset.deleteDraft);
+      if (delErr) { toast("Delete failed: " + delErr.message, "error"); return; }
+      closeModal();
+      openHeldDraftsModal();
+    }),
+  );
+}
+
+function openShiftModal() {
+  openModal(`
+    <div class="modal-title-row"><h3>🔐 Open Cash Shift</h3></div>
+    <div class="field"><label>Opening Float (cash in drawer)</label><input id="shift-opening" type="number" min="0" step="0.01" value="0" /></div>
+    <p class="help-text">Cash sales on this shift are tracked against your opening float. Close the shift at the end of the day and count the drawer.</p>
+    <div class="flex gap" style="margin-top:14px;">
+      <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
+      <button class="btn btn-primary btn-block" id="shift-open-save">Open Shift</button>
+    </div>`, { onMount: () => {
+    $("shift-open-save").addEventListener("click", async () => {
+      const amount = parseFloat($("shift-opening").value) || 0;
+      const { data, error } = await supabase.rpc("open_cash_shift", {
+        p_opening_float: amount,
+        p_branch_id: posBranchId || STATE.branch?.id || null,
+      });
+      if (error) { toast("Could not open shift: " + error.message, "error"); return; }
+      await refreshOpenShift();
+      closeModal();
+      toast("Shift opened.", "success");
+      if (posRoot) renderPOS(posRoot);
+    });
+  }});
+}
+
+function closeShiftModal() {
+  if (!STATE.openShift) return;
+  openModal(`
+    <div class="modal-title-row"><h3>🔐 Close Cash Shift</h3></div>
+    <div class="field"><label>Opening Float</label><input value="${fmtMoney(STATE.openShift.opening_float || 0)}" disabled /></div>
+    <div class="field"><label>Counted Cash in Drawer *</label><input id="shift-counted" type="number" min="0" step="0.01" placeholder="0.00" /></div>
+    <div class="field"><label>Notes</label><textarea id="shift-notes" rows="2" placeholder="Variance explanation (optional)"></textarea></div>
+    <div class="flex gap" style="margin-top:14px;">
+      <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
+      <button class="btn btn-primary btn-block" id="shift-close-save">Close Shift</button>
+    </div>`, { onMount: () => {
+    $("shift-close-save").addEventListener("click", async () => {
+      const counted = parseFloat($("shift-counted").value);
+      if (isNaN(counted)) { toast("Enter the counted cash amount", "error"); return; }
+      const { data, error } = await supabase.rpc("close_cash_shift", {
+        p_shift_id: STATE.openShift.id,
+        p_counted_cash: counted,
+        p_notes: $("shift-notes").value.trim() || null,
+      });
+      if (error) { toast("Could not close shift: " + error.message, "error"); return; }
+      await refreshOpenShift();
+      closeModal();
+      const variance = Number(data?.variance || 0);
+      toast(`Shift closed — expected ${fmtMoney(data?.expected_cash || 0)}, variance ${fmtMoney(variance)}`, variance === 0 ? "success" : "default", 7000);
+      logAuditAction({ action: "shift_close", entityType: "cash_shift", entityId: data?.shift_id || null, entityName: "Cash shift", newValue: data });
+      if (posRoot) renderPOS(posRoot);
+    });
+  }});
+}
+
 async function finalizeSale(payments) {
   const { lines, subtotal, totalDiscount, vatTotal, grandTotal, finalTotal } = cartTotals();
   const exchangeRate = STATE.rates[posSaleCurrency] ?? 1;
@@ -1131,6 +1404,8 @@ async function finalizeSale(payments) {
     grand_total_base: toBase(grandTotal, posSaleCurrency),
     final_total_base: finalTotalBase,
     customer_id: STATE.cartCustomerId || null,
+    agent_id: posAgentId || null,
+    shift_id: STATE.openShift?.id || null,
     branch_id: posBranchId || STATE.branch?.id,
     payment_status: paymentStatus,
     delivery: posDelivery,
@@ -1209,6 +1484,8 @@ export async function submitSaleToSupabase(payload) {
         client_sale_id: payload.client_sale_id || null,
         loyalty_redeemed: payload.loyalty_redeemed || 0,
         customer_id: payload.customer_id,
+        agent_id: payload.agent_id || null,
+        shift_id: payload.shift_id || null,
         cashier_id: STATE.appUser.id,
         currency_code: payload.currency_code,
         exchange_rate: payload.exchange_rate,
@@ -1276,6 +1553,32 @@ export async function submitSaleToSupabase(payload) {
       })),
     );
     if (paymentsErr) throw paymentsErr;
+  }
+
+  // Warranty registrations (v29): one per warrantied item on this sale.
+  if (!resumed && sale.customer_id && !payload.imported) {
+    try {
+      const now = new Date();
+      for (const it of payload.items || []) {
+        const prod = STATE.products.find((p) => p.id === it.product_id);
+        const months = Number(prod?.warranty_months || 0);
+        if (!months) continue;
+        const exp = new Date(now);
+        exp.setMonth(exp.getMonth() + months);
+        await supabase.from("warranty_registrations").insert({
+          business_id: STATE.business.id,
+          customer_id: sale.customer_id,
+          sale_id: sale.id,
+          product_id: it.product_id,
+          serial_number: null,
+          start_date: now.toISOString().slice(0, 10),
+          expires_at: exp.toISOString().slice(0, 10),
+          status: "active",
+        });
+      }
+    } catch (e) {
+      console.warn("Warranty registration failed (sale still recorded):", e);
+    }
   }
 
   // Loyalty earn credit (idempotent per sale via sales.loyalty_credited):
@@ -1460,6 +1763,8 @@ async function saveQuotation() {
     grand_total: grandTotal,
     grand_total_base: grandTotalBase,
     customer_id: STATE.cartCustomerId || null,
+    agent_id: posAgentId || null,
+    shift_id: STATE.openShift?.id || null,
     branch_id: posBranchId || STATE.branch?.id,
     quote_expires_at: expiry,
     items,

@@ -152,7 +152,7 @@ function renderDelTab(deliveries) {
               .map(
                 (d) => `
               <tr>
-                <td><b>${escapeHtml(d.delivery_number)}</b></td>
+                <td><b>${escapeHtml(d.delivery_number)}</b>${d.tracking_number ? `<br><span style="font-size:11px;color:var(--text-muted);">${escapeHtml(d.carrier_name || "Carrier")}: ${escapeHtml(d.tracking_number)}</span>` : ""}</td>
                 <td><span class="badge ${STATUS_BADGES[d.status] || "badge-gray"}">${STATUS_ICONS[d.status] || ""} ${d.status}</span></td>
                 <td>${escapeHtml(d.customer_id || "—")}</td>
                 <td style="max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(d.delivery_address || "—")}</td>
@@ -347,6 +347,10 @@ function showDeliveryModal(existing, deliveries) {
       </div>
       <div class="field"><label>Est. Delivery</label><input id="del-eta" type="datetime-local" value="${existing?.estimated_delivery ? new Date(existing.estimated_delivery).toISOString().slice(0, 16) : ""}" /></div>
     </div>
+    <div class="field-row">
+      <div class="field"><label>Carrier / Courier</label><input id="del-carrier" value="${escapeHtml(existing?.carrier_name || "")}" placeholder="e.g. Fargo, own rider" /></div>
+      <div class="field"><label>Tracking Number</label><input id="del-tracking" value="${escapeHtml(existing?.tracking_number || "")}" placeholder="Shipment tracking no." /></div>
+    </div>
     <div class="field"><label>Notes</label><textarea id="del-notes" rows="2">${escapeHtml(existing?.delivery_notes || "")}</textarea></div>
     <button class="btn btn-primary btn-block" id="del-save">${isEdit ? "Update" : "Create"} Delivery</button>
     <button class="btn btn-secondary btn-block" data-close-modal style="margin-top:8px;">Cancel</button>
@@ -378,6 +382,8 @@ function showDeliveryModal(existing, deliveries) {
       priority: $("del-priority")?.value,
       estimated_delivery: $("del-eta")?.value || null,
       delivery_notes: $("del-notes")?.value.trim(),
+      carrier_name: $("del-carrier")?.value.trim() || null,
+      tracking_number: $("del-tracking")?.value.trim() || null,
       business_id: STATE.business.id,
       branch_id: STATE.branch?.id,
       status: assignedId ? "assigned" : "pending",
@@ -491,6 +497,7 @@ async function showDeliveryDetail(delivery) {
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:12px 0;">
       <div><b>Status:</b> <span class="badge ${STATUS_BADGES[delivery.status]}">${STATUS_ICONS[delivery.status]} ${delivery.status}</span></div>
       <div><b>Priority:</b> ${escapeHtml(delivery.priority || "normal")}</div>
+      ${delivery.tracking_number ? `<div><b>Carrier:</b> ${escapeHtml(delivery.carrier_name || "—")}</div><div><b>Tracking:</b> ${escapeHtml(delivery.tracking_number)}</div>` : ""}
       <div><b>Assigned To:</b> ${escapeHtml(assignedName)}</div>
       <div><b>Est. Delivery:</b> ${delivery.estimated_delivery ? fmtDate(delivery.estimated_delivery) : "—"}</div>
       ${delivery.actual_delivery ? `<div><b>Delivered At:</b> ${fmtDate(delivery.actual_delivery)}</div>` : ""}
