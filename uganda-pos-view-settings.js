@@ -138,6 +138,44 @@ export async function renderSettings(root) {
       <button class="btn btn-primary" id="save-summary-btn">Save Notification Settings</button>
     </div>
 
+
+    <div class="card">
+      <div class="card-title">End-of-Day Digest &amp; Payment Reminders</div>
+      <p class="help-text" style="margin-bottom:12px;">Automated messages from the <b>payment-reminders</b> edge function (deploy + schedule it — see the function header). The digest goes to the summary phone above; reminders go to customers with an outstanding balance.</p>
+      <div class="flex gap" style="align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+        <label style="display:flex; align-items:center; gap:8px; font-size:13.5px;">
+          <input type="checkbox" id="eod-enabled" ${STATE.business.eod_digest_enabled ? 'checked' : ''} />
+          Send an end-of-day digest (sales + pending payments) before closing
+        </label>
+      </div>
+      <div class="flex gap" style="align-items:center; margin-bottom:14px;">
+        <label style="display:flex; align-items:center; gap:8px; font-size:13.5px;">
+          <input type="checkbox" id="rem-enabled" ${STATE.business.payment_reminders_enabled ? 'checked' : ''} />
+          Send payment reminders to customers with outstanding balances
+        </label>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>Reminder Channel</label>
+          <select id="rem-channel">
+            <option value="sms" ${STATE.business.payment_reminders_channel !== 'whatsapp' ? 'selected' : ''}>SMS</option>
+            <option value="whatsapp" ${STATE.business.payment_reminders_channel === 'whatsapp' ? 'selected' : ''}>WhatsApp</option>
+          </select>
+        </div>
+        <div class="field"><label>Minimum Balance</label><input id="rem-min" type="number" min="0" step="0.01" value="${STATE.business.payment_reminders_min_balance ?? 1000}" /></div>
+        <div class="field"><label>Days Overdue Before Reminding</label><input id="rem-days" type="number" min="0" step="1" value="${STATE.business.payment_reminders_days_overdue ?? 0}" /></div>
+        <div class="field"><label>Cooldown (days)</label><input id="rem-cooldown" type="number" min="0" step="1" value="${STATE.business.payment_reminders_cooldown_days ?? 7}" /></div>
+      </div>
+      <div class="field"><label>Reminder Message Template</label>
+        <textarea id="rem-template" rows="3" placeholder="Hello {{name}}, your outstanding balance at {{business_name}} is {{amount}}. Please settle it when convenient. Thank you!">${escapeHtml(STATE.business.payment_reminder_template || "")}</textarea>
+      </div>
+      <p class="help-text">Placeholders: {{name}}, {{amount}}, {{business_name}}. Leave empty for the default message. Customers can opt out per record (Customers → Edit).</p>
+      <div class="flex gap" style="align-items:center;">
+        <button class="btn btn-primary" id="save-reminders-btn">Save Reminder Settings</button>
+        <button class="btn btn-secondary" id="test-digest-btn">📤 Send Test Digest Now</button>
+        <span class="help-text" id="rem-preview" style="align-self:center;"></span>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-title">Currencies &amp; Exchange Rates</div>
       <div class="table-wrap">
@@ -520,6 +558,63 @@ export async function renderSettings(root) {
   if ($('efris-provider')?.value === 'direct_s2s' && $('efris-api-key-field')) {
     $('efris-api-key-field').style.display = 'none';
   }
+
+
+  // ── End-of-day digest & payment reminders (v31) ──
+  const REM_DEFAULT_TPL = "Hello {{name}}, your outstanding balance at {{business_name}} is {{amount}}. Please settle it when convenient. Thank you!";
+  const updateReminderPreview = () => {
+    const min = parseFloat($("rem-min")?.value) || 0;
+    const count = (STATE.customers || []).filter(
+      (c) => Number(c.balance || 0) >= min && !c.reminder_opt_out && String(c.phone || "").trim(),
+    ).length;
+    const el = $("rem-preview");
+    if (el) el.textContent = `${count} customer(s) currently match the reminder rules.`;
+  };
+  ["rem-min", "rem-days", "rem-cooldown"].forEach((id) =>
+    $(id)?.addEventListener("input", updateReminderPreview),
+  );
+  updateReminderPreview();
+
+  $("save-reminders-btn")?.addEventListener("click", async () => {
+    const updates = {
+      eod_digest_enabled: $("eod-enabled")?.checked || false,
+      payment_reminders_enabled: $("rem-enabled")?.checked || false,
+      payment_reminders_channel: $("rem-channel")?.value || "sms",
+      payment_reminders_min_balance: parseFloat($("rem-min")?.value) || 0,
+      payment_reminders_days_overdue: parseInt($("rem-days")?.value || 0) || 0,
+      payment_reminders_cooldown_days: parseInt($("rem-cooldown")?.value || 0) || 0,
+      payment_reminder_template: $("rem-template")?.value.trim() || null,
+    };
+    if ((updates.eod_digest_enabled || updates.payment_reminders_enabled) && !STATE.business.daily_summary_phone) {
+      toast("Set the summary phone number above first — the digest is sent there", "error");
+      return;
+    }
+    const { error } = await supabase.from("businesses").update(updates).eq("id", STATE.business.id);
+    if (error) { toast("Save failed: " + error.message, "error"); return; }
+    Object.assign(STATE.business, updates);
+    toast("Reminder settings saved", "success");
+  });
+
+  $("test-digest-btn")?.addEventListener("click", async () => {
+    const btn = $("test-digest-btn");
+    btn.disabled = true;
+    btn.textContent = "Sending…";
+    try {
+      const { data, error } = await supabase.functions.invoke("payment-reminders", { body: { mode: "test" } });
+      if (error) throw new Error(error.message || String(error));
+      const send = data?.send || {};
+      if (send.success) {
+        toast(`Test digest sent (${send.provider || send.providerStatus || "ok"}). ${data?.reminderPreview?.count ?? 0} customer reminder(s) would go out.`, "success", 6000);
+      } else {
+        toast("Digest built, but sending failed: " + (send.note || "no provider configured"), "error", 7000);
+      }
+    } catch (e) {
+      toast("Test failed: " + (e.message || e) + " (is the payment-reminders function deployed?)", "error", 7000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📤 Send Test Digest Now";
+    }
+  });
 
   $('save-summary-btn').addEventListener('click', async () => {
     const enabled = $('summary-enabled').checked;

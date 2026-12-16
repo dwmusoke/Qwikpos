@@ -242,6 +242,7 @@ function openCustomerModal(customerId) {
       <div class="field"><label>Credit Limit (UGX)</label><input type="number" step="0.01" id="cf-credit" value="${c.credit_limit ?? 0}" /></div>
     </div>
     <div class="field"><label>Address</label><input id="cf-address" value="${escapeHtml(c.address || "")}" /></div>
+    <div class="field"><label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="cf-rem-optout" ${c.reminder_opt_out ? "checked" : ""} style="width:auto;" /> Do not send payment reminders to this customer</label></div>
     <div class="field-row">
       <div class="field"><label>Customer Group</label><select id="cf-group"><option value="">— None —</option>${(STATE.customerGroups || []).filter((g) => g.is_active !== false).map((g) => `<option value="${g.id}" ${c.group_id === g.id ? "selected" : ""}>${escapeHtml(g.name)}</option>`).join("")}</select></div>
       <div class="field"><label>Price Group (overrides group)</label><select id="cf-price-group"><option value="">— Default —</option>${(STATE.priceGroups || []).filter((g) => g.is_active !== false).map((g) => `<option value="${g.id}" ${c.price_group_id === g.id ? "selected" : ""}>${escapeHtml(g.name)} (${g.adjustment_pct}%)</option>`).join("")}</select></div>
@@ -269,6 +270,7 @@ function openCustomerModal(customerId) {
             address: $("cf-address").value.trim() || null,
             group_id: $("cf-group")?.value || null,
             price_group_id: $("cf-price-group")?.value || null,
+            reminder_opt_out: $("cf-rem-optout")?.checked || false,
           };
           if (record.tin) {
             const tinErr = tinValidationError(record.tin);
