@@ -3,7 +3,7 @@
 // Expenses, General Ledger, Journal Entries, Trial Balance,
 // P&L, Balance Sheet, Cash Flow
 // =====================================================================
-import {
+import { makePaginationState, paginationHtml, wirePagination,
   supabase,
   STATE,
   $,
@@ -1338,7 +1338,10 @@ async function fetchOrCreateAccounts() {
   return accounts || [];
 }
 
+const ftPState = makePaginationState(25);
+
 async function renderTransfersTab(body) {
+  const canTransfer = STATE.isSuperadmin || hasRole("admin", "manager");
   const [transfersResult, allAccounts] = await Promise.all([
     supabase
       .from("fund_transfers")
@@ -1350,6 +1353,10 @@ async function renderTransfersTab(body) {
   ]);
 
   const allTransfers = transfersResult.data || [];
+  ftPState.total = allTransfers.length;
+  while (ftPState.page > 0 && ftPState.page * ftPState.pageSize >= allTransfers.length) ftPState.page--;
+  ftPState.hasMore = (ftPState.page + 1) * ftPState.pageSize < allTransfers.length;
+  const pageTransfers = allTransfers.slice(ftPState.page * ftPState.pageSize, (ftPState.page + 1) * ftPState.pageSize);
   const totalMoved = allTransfers
     .filter((t) => t.status === "completed")
     .reduce((a, t) => a + Number(t.amount || 0), 0);
@@ -1422,7 +1429,7 @@ async function renderTransfersTab(body) {
         <div class="table-wrap"><table>
           <thead><tr><th>Date</th><th>From</th><th>To</th><th>Amount</th><th>Fee</th><th>Status</th></tr></thead>
           <tbody>
-            ${allTransfers
+            ${pageTransfers
               .map(
                 (t) => `
               <tr>
@@ -1431,21 +1438,26 @@ async function renderTransfersTab(body) {
                 <td>${escapeHtml(t.to_account.replace(/_/g, " "))}</td>
                 <td style="font-weight:700;">${fmtMoney(t.amount)}</td>
                 <td>${t.fee ? fmtMoney(t.fee) : "—"}</td>
-                <td><span class="badge badge-${t.status === "completed" ? "green" : t.status === "cancelled" ? "red" : "yellow"}">${t.status}</span></td>
+                <td><span class="badge badge-${t.status === "completed" ? "green" : t.status === "cancelled" ? "red" : "yellow"}">${t.status}</span>${t.status === "completed" && canTransfer ? ` <button class="btn btn-ghost btn-sm" data-reverse-transfer="${t.id}">Reverse</button>` : ""}</td>
               </tr>
             `,
               )
               .join("")}
           </tbody>
         </table></div>
+        ${paginationHtml(ftPState)}
       `
           : '<div class="empty-state">No transfers yet.</div>'
       }
     </div>
   `;
 
-  // Wire save
+  // Wire save (atomic RPC: row + balances + fee journal in one transaction)
+  if (!canTransfer) {
+    $("ft-save")?.classList.add("hidden");
+  }
   $("ft-save")?.addEventListener("click", async () => {
+    const btn = $("ft-save");
     const from = $("ft-from")?.value;
     const to = $("ft-to")?.value;
     const amount = parseFloat($("ft-amount")?.value);
@@ -1458,56 +1470,51 @@ async function renderTransfersTab(body) {
       toast("Cannot transfer to the same account", "error");
       return;
     }
-
-    // Record transfer
-    const { error } = await supabase.from("fund_transfers").insert({
-      business_id: STATE.business.id,
-      branch_id: STATE.branch?.id,
-      from_account: from,
-      to_account: to,
-      amount,
-      fee,
-      reference: $("ft-ref")?.value.trim() || null,
-      notes: $("ft-notes")?.value.trim() || null,
-      status: "completed",
-      initiated_by: STATE.appUser.id,
-    });
-    if (error) {
-      toast("Transfer failed: " + error.message, "error");
+    const fromAcct = allAccounts.find((a) => a.account_name === from);
+    if (fromAcct && Number(fromAcct.balance) < amount + fee) {
+      toast(`Insufficient funds in ${from.replace(/_/g, " ")} (balance ${fmtMoney(fromAcct.balance)})`, "error");
       return;
     }
-
-    // Update account balances
-    const fromAcct = allAccounts.find((a) => a.account_name === from);
-    const toAcct = allAccounts.find((a) => a.account_name === to);
-    if (fromAcct) {
-      await supabase
-        .from("account_balances")
-        .update({
-          balance: Number(fromAcct.balance) - amount - fee,
-          last_updated: new Date().toISOString(),
-        })
-        .eq("id", fromAcct.id);
+    btn.disabled = true;
+    try {
+      const { error } = await supabase.rpc("make_fund_transfer", {
+        p_from: from,
+        p_to: to,
+        p_amount: amount,
+        p_fee: fee,
+        p_reference: $("ft-ref")?.value.trim() || null,
+        p_notes: $("ft-notes")?.value.trim() || null,
+      });
+      if (error) throw error;
+      await logAuditAction({ action: "fund_transfer", entityType: "fund_transfer", entityId: null, entityName: `${from} → ${to}`, newValue: { amount, fee } });
+      toast("Funds transferred", "success");
+      renderTransfersTab(body);
+    } catch (e) {
+      toast("Transfer failed: " + (e.message || e), "error");
+      btn.disabled = false;
     }
-    if (toAcct) {
-      await supabase
-        .from("account_balances")
-        .update({
-          balance: Number(toAcct.balance) + amount,
-          last_updated: new Date().toISOString(),
-        })
-        .eq("id", toAcct.id);
-    }
-
-    toast("Funds transferred", "success");
-    renderTransfersTab(body);
   });
+
+  body.querySelectorAll("[data-reverse-transfer]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("Reverse this transfer? Balances and any fee journal will be reversed.")) return;
+      const { error } = await supabase.rpc("reverse_fund_transfer", { p_transfer_id: btn.dataset.reverseTransfer });
+      if (error) { toast("Reversal failed: " + error.message, "error"); return; }
+      await logAuditAction({ action: "fund_transfer_reverse", entityType: "fund_transfer", entityId: btn.dataset.reverseTransfer, entityName: btn.dataset.reverseTransfer });
+      toast("Transfer reversed", "success");
+      renderTransfersTab(body);
+    }),
+  );
+  wirePagination(ftPState, () => renderTransfersTab(body));
 }
 
 // ---------------------------------------------------------------------
 // DEPOSITS TAB
 // ---------------------------------------------------------------------
+const depPState = makePaginationState(25);
+
 async function renderDepositsTab(body) {
+  const canDeposit = STATE.isSuperadmin || hasRole("admin", "manager", "cashier");
   const [depositsResult, allAccounts] = await Promise.all([
     supabase
       .from("deposits")
@@ -1519,6 +1526,10 @@ async function renderDepositsTab(body) {
   ]);
 
   const allDeposits = depositsResult.data || [];
+  depPState.total = allDeposits.length;
+  while (depPState.page > 0 && depPState.page * depPState.pageSize >= allDeposits.length) depPState.page--;
+  depPState.hasMore = (depPState.page + 1) * depPState.pageSize < allDeposits.length;
+  const pageDeposits = allDeposits.slice(depPState.page * depPState.pageSize, (depPState.page + 1) * depPState.pageSize);
   const totalDeposited = allDeposits
     .filter((d) => d.status === "confirmed")
     .reduce((a, d) => a + Number(d.amount || 0), 0);
@@ -1610,7 +1621,7 @@ async function renderDepositsTab(body) {
         <div class="table-wrap"><table>
           <thead><tr><th>Date</th><th>Account</th><th>Method</th><th>Amount</th><th>Reference</th><th>Status</th></tr></thead>
           <tbody>
-            ${allDeposits
+            ${pageDeposits
               .map(
                 (d) => `
               <tr>
@@ -1619,58 +1630,61 @@ async function renderDepositsTab(body) {
                 <td><span class="badge badge-gray">${d.deposit_method}</span></td>
                 <td style="font-weight:700;">${fmtMoney(d.amount)}</td>
                 <td>${escapeHtml(d.reference || "—")}</td>
-                <td><span class="badge badge-${d.status === "confirmed" ? "green" : d.status === "reversed" ? "red" : "yellow"}">${d.status}</span></td>
+                <td><span class="badge badge-${d.status === "confirmed" ? "green" : d.status === "reversed" ? "red" : "yellow"}">${d.status}</span>${d.status === "confirmed" && canDeposit ? ` <button class="btn btn-ghost btn-sm" data-reverse-deposit="${d.id}">Reverse</button>` : ""}</td>
               </tr>
             `,
               )
               .join("")}
           </tbody>
         </table></div>
+        ${paginationHtml(depPState)}
       `
           : '<div class="empty-state">No deposits recorded yet.</div>'
       }
     </div>
   `;
 
-  // Wire save
+  // Wire save (atomic RPC: row + balance in one transaction)
+  if (!canDeposit) {
+    $("dep-save")?.classList.add("hidden");
+  }
   $("dep-save")?.addEventListener("click", async () => {
+    const btn = $("dep-save");
     const account = $("dep-account")?.value;
     const amount = parseFloat($("dep-amount")?.value);
     if (!account || !amount || amount <= 0) {
       toast("Select account and enter a valid amount", "error");
       return;
     }
-
-    const { error } = await supabase.from("deposits").insert({
-      business_id: STATE.business.id,
-      branch_id: STATE.branch?.id,
-      account,
-      amount,
-      deposit_method: $("dep-method")?.value,
-      reference: $("dep-ref")?.value.trim() || null,
-      deposit_date: $("dep-date")?.value,
-      notes: $("dep-notes")?.value.trim() || null,
-      status: "confirmed",
-      recorded_by: STATE.appUser.id,
-    });
-    if (error) {
-      toast("Deposit failed: " + error.message, "error");
-      return;
+    btn.disabled = true;
+    try {
+      const { error } = await supabase.rpc("record_deposit", {
+        p_account: account,
+        p_amount: amount,
+        p_method: $("dep-method")?.value || "cash",
+        p_deposit_date: $("dep-date")?.value || null,
+        p_reference: $("dep-ref")?.value.trim() || null,
+        p_notes: $("dep-notes")?.value.trim() || null,
+      });
+      if (error) throw error;
+      await logAuditAction({ action: "deposit", entityType: "deposit", entityId: null, entityName: account, newValue: { amount } });
+      toast("Deposit recorded", "success");
+      renderDepositsTab(body);
+    } catch (e) {
+      toast("Deposit failed: " + (e.message || e), "error");
+      btn.disabled = false;
     }
-
-    // Update account balance
-    const acct = allAccounts.find((a) => a.account_name === account);
-    if (acct) {
-      await supabase
-        .from("account_balances")
-        .update({
-          balance: Number(acct.balance) + amount,
-          last_updated: new Date().toISOString(),
-        })
-        .eq("id", acct.id);
-    }
-
-    toast("Deposit recorded", "success");
-    renderDepositsTab(body);
   });
+
+  body.querySelectorAll("[data-reverse-deposit]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("Reverse this deposit? The account balance will be reduced.")) return;
+      const { error } = await supabase.rpc("reverse_deposit", { p_deposit_id: btn.dataset.reverseDeposit });
+      if (error) { toast("Reversal failed: " + error.message, "error"); return; }
+      await logAuditAction({ action: "deposit_reverse", entityType: "deposit", entityId: btn.dataset.reverseDeposit, entityName: btn.dataset.reverseDeposit });
+      toast("Deposit reversed", "success");
+      renderDepositsTab(body);
+    }),
+  );
+  wirePagination(depPState, () => renderDepositsTab(body));
 }

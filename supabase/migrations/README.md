@@ -84,4 +84,5 @@ same result, nothing tracks what has been applied.
 | *(new)* receipt share tokens + public receipt RPC | `20260102140000_v25_receipt_share_links.sql` |
 | *(new)* sales.source + recurring invoice schedules | `20260102150000_v26_invoices_recurring.sql` |
 | *(new)* loyalty program + accounting period lock | `20260102160000_v27_loyalty_period_lock.sql` |
+| *(new)* atomic transfers/deposits + balance sync + period-lock extension | `20260102170000_v28_transfers_deposits_atomic.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |
