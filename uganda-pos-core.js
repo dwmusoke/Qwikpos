@@ -1872,3 +1872,51 @@ export function printThermalReceipt(html, opts = {}) {
   w.document.close();
   w.onload = () => { w.focus(); w.print(); };
 }
+
+// ---------------------------------------------------------------------
+// ROW ACTION MENUS (dropdown CTAs in list tables)
+// ---------------------------------------------------------------------
+// Usage: ${rowMenuHtml(id, [{ key, label, icon, danger }])} in a row,
+// then wireRowMenus(tbody) + a listener on [data-menu-action] buttons
+// (read data-menu-owner for the row id and data-menu-action for the key).
+export function rowMenuHtml(id, actions) {
+  return `<div class="row-menu">
+    <button type="button" class="row-menu-btn" data-menu-toggle="${escapeHtml(id)}" aria-haspopup="menu" aria-expanded="false" title="Actions">⋮</button>
+    <div class="row-menu-list" role="menu">
+      ${(actions || []).map((a) => `<button type="button" role="menuitem" class="row-menu-item${a.danger ? " danger" : ""}" data-menu-action="${escapeHtml(a.key)}" data-menu-owner="${escapeHtml(id)}">${a.icon || ""} ${escapeHtml(a.label)}</button>`).join("")}
+    </div>
+  </div>`;
+}
+
+let _rowMenuDocBound = false;
+export function wireRowMenus(root = document) {
+  const closeAll = () => {
+    root.querySelectorAll(".row-menu-list.open").forEach((l) => l.classList.remove("open"));
+    root.querySelectorAll("[data-menu-toggle]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+  };
+  root.querySelectorAll("[data-menu-toggle]").forEach((btn) => {
+    if (btn.dataset.menuBound) return;
+    btn.dataset.menuBound = "1";
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const list = btn.parentElement?.querySelector(".row-menu-list");
+      const wasOpen = list?.classList.contains("open");
+      closeAll();
+      if (list && !wasOpen) {
+        list.classList.add("open");
+        btn.setAttribute("aria-expanded", "true");
+      }
+    });
+  });
+  if (!_rowMenuDocBound) {
+    _rowMenuDocBound = true;
+    document.addEventListener("click", () =>
+      document.querySelectorAll(".row-menu-list.open").forEach((l) => l.classList.remove("open")),
+    );
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".row-menu-list.open").forEach((l) => l.classList.remove("open"));
+      }
+    });
+  }
+}

@@ -13,6 +13,8 @@ import { makePaginationState, paginationHtml, wirePagination,
   fmtMoney,
   refreshCustomers,
   refreshCustomerGroups,
+  rowMenuHtml,
+  wireRowMenus,
   refreshPriceGroups,
   fmtDate,
   printHtml,
@@ -101,37 +103,35 @@ function renderTable() {
       <td style="font-size:12px;">${escapeHtml(c.address || "—")}</td>
       <td>${c.group_id ? `<span class="badge badge-blue">${escapeHtml(STATE.customerGroups.find((g) => g.id === c.group_id)?.name || "—")}</span>` : "—"}</td>
       <td><span class="badge ${Number(c.balance) > 0 ? "badge-yellow" : "badge-green"}">${fmtMoney(c.balance || 0)}</span></td>
-      <td>
-        <div style="display:flex;gap:4px;flex-wrap:wrap;">
-          <button class="btn btn-secondary btn-sm" data-edit="${c.id}" title="Edit">✏️</button>
-          <button class="btn btn-secondary btn-sm" data-statement="${c.id}" title="Statement">📄</button>
-          <button class="btn btn-secondary btn-sm" data-share="${c.id}" title="Share">📋</button>
-          <button class="btn btn-secondary btn-sm" data-delete-cust="${c.id}" title="Delete" style="color:var(--danger);">🗑️</button>
-        </div>
-      </td>
+      <td>${rowMenuHtml(c.id, [
+        { key: "edit", label: "Edit customer", icon: "✏️" },
+        { key: "statement", label: "Statement", icon: "📄" },
+        { key: "share", label: "Share info", icon: "📋" },
+        { key: "delete", label: "Delete", icon: "🗑️", danger: true },
+      ])}</td>
     </tr>`,
     )
     .join("");
 
-  qsa("[data-edit]", tbody).forEach((b) =>
-    b.addEventListener("click", () => openCustomerModal(b.dataset.edit)),
-  );
-  qsa("[data-statement]", tbody).forEach((b) =>
-    b.addEventListener("click", () => openStatementModal(b.dataset.statement)),
-  );
-  qsa("[data-share]", tbody).forEach((b) => b.addEventListener("click", () => {
-    const c = STATE.customers.find((x) => x.id === b.dataset.share);
-    if (!c) return;
-    const info = `Customer: ${c.name}\nPhone: ${c.phone || "—"}\nEmail: ${c.email || "—"}\nTIN: ${c.tin || "—"}\nAddress: ${c.address || "—"}\nBalance: ${fmtMoney(c.balance || 0)}`;
-    navigator.clipboard?.writeText(info).then(() => toast("Customer info copied", "success"));
-  }));
-  qsa("[data-delete-cust]", tbody).forEach((b) => b.addEventListener("click", async () => {
-    if (!confirm("Delete this customer? This cannot be undone.")) return;
-    const { error } = await supabase.from("customers").delete().eq("id", b.dataset.deleteCust);
-    if (error) { toast("Delete failed: " + error.message, "error"); return; }
-    toast("Customer deleted", "success");
-    await refreshCustomers();
-    renderTable();
+  wireRowMenus(tbody);
+  qsa("[data-menu-action]", tbody).forEach((b) => b.addEventListener("click", async () => {
+    const id = b.dataset.menuOwner;
+    const act = b.dataset.menuAction;
+    if (act === "edit") openCustomerModal(id);
+    else if (act === "statement") openStatementModal(id);
+    else if (act === "share") {
+      const c = STATE.customers.find((x) => x.id === id);
+      if (!c) return;
+      const info = `Customer: ${c.name}\nPhone: ${c.phone || "—"}\nEmail: ${c.email || "—"}\nTIN: ${c.tin || "—"}\nAddress: ${c.address || "—"}\nBalance: ${fmtMoney(c.balance || 0)}`;
+      navigator.clipboard?.writeText(info).then(() => toast("Customer info copied", "success"));
+    } else if (act === "delete") {
+      if (!confirm("Delete this customer? This cannot be undone.")) return;
+      const { error } = await supabase.from("customers").delete().eq("id", id);
+      if (error) { toast("Delete failed: " + error.message, "error"); return; }
+      toast("Customer deleted", "success");
+      await refreshCustomers();
+      renderTable();
+    }
   }));
   const tableWrap = tbody.closest(".table-wrap");
   tableWrap?.querySelector(".pagination-bar")?.remove();
@@ -168,6 +168,7 @@ async function openGroupsModal() {
         <td style="white-space:nowrap;">
           <button class="btn btn-secondary btn-sm" data-cg-edit="${g.id}">Edit</button>
           <button class="btn btn-ghost btn-sm" data-cg-toggle="${g.id}">${g.is_active === false ? "Activate" : "Deactivate"}</button>
+          <button class="btn btn-ghost btn-sm" data-cg-delete="${g.id}" style="color:var(--danger);">Delete</button>
         </td></tr>`).join("") : `<tr><td colspan="6"><div class="empty-state">No customer groups yet.</div></td></tr>`}</tbody>
     </table></div>
     <button class="btn btn-secondary btn-block" data-close-modal style="margin-top:12px;">Close</button>
@@ -180,6 +181,17 @@ async function openGroupsModal() {
       $("cg-price-group").value = g.price_group_id || "";
       $("cg-editing").value = g.id;
       $("cg-save").textContent = "Save Group";
+    }));
+    qsa("[data-cg-delete]").forEach((btn) => btn.addEventListener("click", async () => {
+      const g = list.find((x) => x.id === btn.dataset.cgDelete);
+      if (!g) return;
+      if (!confirm(`Delete group "${g.name}"? Members are kept and become ungrouped.`)) return;
+      const { error } = await supabase.from("customer_groups").delete().eq("id", g.id);
+      if (error) { toast("Delete failed: " + error.message, "error"); return; }
+      toast("Group deleted", "success");
+      await refreshCustomerGroups();
+      closeModal();
+      openGroupsModal();
     }));
     qsa("[data-cg-toggle]").forEach((btn) => btn.addEventListener("click", async () => {
       const g = list.find((x) => x.id === btn.dataset.cgToggle);

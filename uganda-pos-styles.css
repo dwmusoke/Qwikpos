@@ -4160,3 +4160,25 @@ body { overscroll-behavior: none; }
   width: 80px;
   height: 80px;
 }
+
+/* Row action dropdown menus (contacts lists etc.) */
+.row-menu { position: relative; display: inline-block; }
+.row-menu-btn {
+  width: 30px; height: 30px; border-radius: var(--radius-xs);
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  font-size: 17px; line-height: 1; cursor: pointer;
+}
+.row-menu-btn:hover { background: var(--surface-2); }
+.row-menu-list {
+  display: none; position: absolute; right: 0; top: calc(100% + 4px); z-index: 60;
+  min-width: 180px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-xs); box-shadow: var(--shadow-md); padding: 4px;
+}
+.row-menu-list.open { display: block; }
+.row-menu-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 8px 10px; background: none; border: 0; font-size: 13px;
+  color: var(--text); border-radius: 6px; cursor: pointer;
+}
+.row-menu-item:hover { background: var(--surface-2); }
+.row-menu-item.danger { color: var(--danger); }

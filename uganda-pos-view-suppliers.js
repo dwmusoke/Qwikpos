@@ -14,6 +14,8 @@ import { makePaginationState, paginationHtml, wirePagination,
   fmtMoney,
   refreshSuppliers,
   refreshProducts,
+  rowMenuHtml,
+  wireRowMenus,
   fmtDate, stockFor,
   emptyStateHtml,
 } from "./uganda-pos-core.js";
@@ -65,6 +67,7 @@ function renderSupListTab(el) {
   el.innerHTML = `
     <div class="flex gap" style="margin-bottom:14px">
       <button class="btn btn-primary" id="add-supplier-btn">+ Add Supplier</button>
+      <button class="btn btn-secondary" id="import-suppliers-btn">📥 Import CSV</button>
     </div>
     <div class="table-wrap sup-table">
       <table class="sup-table">
@@ -75,6 +78,7 @@ function renderSupListTab(el) {
   `;
   renderSupTable();
   $("add-supplier-btn")?.addEventListener("click", () => openSupplierModal());
+  $("import-suppliers-btn")?.addEventListener("click", () => openSupplierImportModal());
 }
 
 async function renderSupTable() {
@@ -118,41 +122,37 @@ async function renderSupTable() {
       <td style="font-size:12px;">${escapeHtml(s.tin || "—")}</td>
       <td><span class="badge ${Number(s.balance) > 0 ? "badge-yellow" : "badge-green"}">${fmtMoney(s.balance || 0)}</span></td>
       <td>${poMap[s.id] || 0}</td>
-      <td>
-        <div class="sup-actions">
-          <button class="btn btn-secondary btn-sm" data-edit="${s.id}" title="Edit">✏️</button>
-          <button class="btn btn-secondary btn-sm" data-pay="${s.id}" title="Record Payment">💰</button>
-          <button class="btn btn-sm btn-primary" data-view-sup="${s.id}" title="View">👁️</button>
-          <button class="btn btn-secondary btn-sm" data-share-sup="${s.id}" title="Share">📋</button>
-          <button class="btn btn-secondary btn-sm" data-delete-sup="${s.id}" title="Delete" style="color:var(--danger);">🗑️</button>
-        </div>
-      </td>
+      <td>${rowMenuHtml(s.id, [
+        { key: "edit", label: "Edit supplier", icon: "✏️" },
+        { key: "pay", label: "Record payment", icon: "💰" },
+        { key: "view", label: "View details", icon: "👁️" },
+        { key: "share", label: "Share info", icon: "📋" },
+        { key: "delete", label: "Delete", icon: "🗑️", danger: true },
+      ])}</td>
     </tr>`,
     )
     .join("");
 
-  qsa("[data-edit]", tbody).forEach((b) =>
-    b.addEventListener("click", () => openSupplierModal(b.dataset.edit)),
-  );
-  qsa("[data-pay]", tbody).forEach((b) =>
-    b.addEventListener("click", () => openPaymentModal(b.dataset.pay)),
-  );
-  qsa("[data-view-sup]", tbody).forEach((b) =>
-    b.addEventListener("click", () => openSupplierDetail(b.dataset.viewSup)),
-  );
-  qsa("[data-share-sup]", tbody).forEach((b) => b.addEventListener("click", () => {
-    const s = STATE.suppliers.find((x) => x.id === b.dataset.shareSup);
-    if (!s) return;
-    const info = `Supplier: ${s.name}\nContact: ${s.contact_person || "—"}\nPhone: ${s.phone || "—"}\nEmail: ${s.email || "—"}\nTIN: ${s.tin || "—"}\nAddress: ${s.address || "—"}\nBalance: ${fmtMoney(s.balance || 0)}`;
-    navigator.clipboard?.writeText(info).then(() => toast("Supplier info copied", "success"));
-  }));
-  qsa("[data-delete-sup]", tbody).forEach((b) => b.addEventListener("click", async () => {
-    if (!confirm("Delete this supplier? This cannot be undone.")) return;
-    const { error } = await supabase.rpc('delete_supplier', { p_id: b.dataset.deleteSup });
-    if (error) { toast("Delete failed: " + error.message, "error"); return; }
-    toast("Supplier deleted", "success");
-    await refreshSuppliers();
-    renderSupTable();
+  wireRowMenus(tbody);
+  qsa("[data-menu-action]", tbody).forEach((b) => b.addEventListener("click", async () => {
+    const id = b.dataset.menuOwner;
+    const act = b.dataset.menuAction;
+    if (act === "edit") openSupplierModal(id);
+    else if (act === "pay") openPaymentModal(id);
+    else if (act === "view") openSupplierDetail(id);
+    else if (act === "share") {
+      const s = STATE.suppliers.find((x) => x.id === id);
+      if (!s) return;
+      const info = `Supplier: ${s.name}\nContact: ${s.contact_person || "—"}\nPhone: ${s.phone || "—"}\nEmail: ${s.email || "—"}\nTIN: ${s.tin || "—"}\nAddress: ${s.address || "—"}\nBalance: ${fmtMoney(s.balance || 0)}`;
+      navigator.clipboard?.writeText(info).then(() => toast("Supplier info copied", "success"));
+    } else if (act === "delete") {
+      if (!confirm("Delete this supplier? This cannot be undone.")) return;
+      const { error } = await supabase.rpc('delete_supplier', { p_id: id });
+      if (error) { toast("Delete failed: " + error.message, "error"); return; }
+      toast("Supplier deleted", "success");
+      await refreshSuppliers();
+      renderSupTable();
+    }
   }));
   const tableWrap = tbody.closest(".table-wrap");
   tableWrap?.querySelector(".pagination-bar")?.remove();
@@ -611,4 +611,64 @@ function openPOModal() {
       },
     },
   );
+}
+
+// ---------------------------------------------------------------------
+// SUPPLIER CSV IMPORT (parity with customer import)
+// ---------------------------------------------------------------------
+function openSupplierImportModal() {
+  const csvSample = 'name,contact_person,phone,email,tin,address,opening_balance\n' +
+    'Acme Wholesale,John Doe,+256772123456,sales@acme.ug,1000123456,Industrial Area,0\n' +
+    'Uganda Bakers Ltd,Jane Achieng,+256701234567,orders@bakers.ug,,Ntinda,50000';
+  openModal(`
+    <div class="modal-title-row"><h3>Import Suppliers from CSV</h3></div>
+    <p class="help-text" style="margin-bottom:12px;">Columns: <b>name</b> (required), contact_person, phone, email, tin, address, opening_balance. Download the sample to see the format.</p>
+    <div class="flex gap" style="margin-bottom:14px;">
+      <button class="btn btn-secondary" id="sup-dl-sample">📄 Download Sample CSV</button>
+    </div>
+    <div class="field"><label>CSV File</label><input type="file" id="sup-import-file" accept=".csv" /></div>
+    <div class="field"><label>Default Balance (if not in CSV)</label><input type="number" id="sup-default-balance" value="0" /></div>
+    <button class="btn btn-primary btn-block" id="sup-import-run" style="margin-top:14px;">Import</button>
+  `, { onMount: () => {
+    $('sup-dl-sample').addEventListener('click', () => {
+      const blob = new Blob([csvSample], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'qwickpos-supplier-import-sample.csv'; a.click();
+      URL.revokeObjectURL(url);
+    });
+    $('sup-import-run').addEventListener('click', async () => {
+      const file = $('sup-import-file').files[0];
+      if (!file) { toast('Select a CSV file', 'error'); return; }
+      const text = await file.text();
+      const lines = text.split('\n').filter((l) => l.trim());
+      if (lines.length < 2) { toast('CSV is empty', 'error'); return; }
+      const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+      const nameIdx = headers.indexOf('name');
+      if (nameIdx < 0) { toast('CSV must have a name column', 'error'); return; }
+      const idx = (k) => headers.indexOf(k);
+      const defaultBalance = parseFloat($('sup-default-balance').value) || 0;
+      let count = 0;
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(',');
+        const name = cols[nameIdx]?.trim();
+        if (!name) continue;
+        const { error } = await supabase.from('suppliers').insert({
+          business_id: STATE.business.id,
+          name,
+          contact_person: cols[idx('contact_person')]?.trim() || null,
+          phone: cols[idx('phone')]?.trim() || null,
+          email: cols[idx('email')]?.trim() || null,
+          tin: cols[idx('tin')]?.trim() || null,
+          address: cols[idx('address')]?.trim() || null,
+          balance: parseFloat(cols[idx('opening_balance')]) || defaultBalance,
+        });
+        if (!error) count++;
+      }
+      toast(`Imported ${count} suppliers`, 'success');
+      await refreshSuppliers();
+      closeModal();
+      renderSupTable();
+    });
+  }});
 }
