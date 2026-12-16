@@ -22,28 +22,23 @@
 //   (plus AT_USERNAME/AT_API_KEY for SMS and the WHATSAPP_* secrets,
 //    same as daily-summary)
 //
-// SCHEDULE (run once in the SQL editor; needs pg_cron + pg_net):
-//   -- End-of-day digest at 18:00 EAT (15:00 UTC), Mon–Sat
-//   select cron.schedule('qwickpos-eod-digest', '0 15 * * 1-6', $$
-//     select net.http_post(
-//       url := 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/payment-reminders',
-//       headers := jsonb_build_object(
-//         'Content-Type', 'application/json',
-//         'x-cron-secret', 'SAME-VALUE-AS-THE-CRON_SECRET-SECRET'),
-//       body := '{"mode":"eod"}'::jsonb);
-//   $$);
-//   -- Customer reminders weekly, Monday 09:00 EAT (06:00 UTC)
-//   select cron.schedule('qwickpos-payment-reminders', '0 6 * * 1', $$
-//     select net.http_post(
-//       url := 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/payment-reminders',
-//       headers := jsonb_build_object(
-//         'Content-Type', 'application/json',
-//         'x-cron-secret', 'SAME-VALUE-AS-THE-CRON_SECRET-SECRET'),
-//       body := '{"mode":"reminders"}'::jsonb);
-//   $$);
+// SCHEDULE (one-time, after enabling pg_cron + pg_net under Database →
+// Extensions and applying v32): store the URL + cron secret in Vault and
+// call the scheduling function once:
+//   select vault.create_secret('https://<ref>.supabase.co', 'qwickpos_project_url');
+//   select vault.create_secret('<CRON_SECRET value>', 'qwickpos_cron_secret');
+//   select schedule_payment_reminders();
+// It (re)schedules both jobs idempotently:
+//   qwickpos-eod-digest        Mon–Sat 18:00 EAT (15:00 UTC)
+//   qwickpos-payment-reminders Mondays 09:00 EAT (06:00 UTC)
+// No secret ever lives in SQL text, and re-running it after rotating the
+// secret updates the jobs.
 //
 // CHUNKING: each invocation handles 100 businesses (?offset= in the body)
-// and self-chains the next page, like daily-summary.
+// and self-chains the next page, like daily-summary. Within a business,
+// reminders go to up to 100 customers per run, ordered fairly (never
+// reminded first, then longest ago), so a large debtor book is worked
+// through over successive runs instead of the same top balances.
 //
 // WHATSAPP: same provider resolution as daily-summary (per-business
 // Africa's Talking from Settings, else WHATSAPP_PROVIDER env =
@@ -81,7 +76,7 @@ const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 const BATCH_SIZE = 100;
-const REMINDERS_PER_BUSINESS = 50;
+const REMINDERS_PER_BUSINESS = 100;
 
 const DEFAULT_TEMPLATE =
   "Hello {{name}}, your outstanding balance at {{business_name}} is {{amount}}. Please settle it when convenient. Thank you!";
@@ -229,41 +224,71 @@ async function buildEodDigest(business: any) {
   start.setHours(0, 0, 0, 0);
   const ccy = business.base_currency || "UGX";
 
-  const { data: sales } = await admin
-    .from("sales")
-    .select("id, grand_total_base, payment_status, customer_id")
-    .eq("business_id", business.id)
-    .neq("sale_type", "quotation")
-    .neq("status", "voided")
-    .neq("status", "held")
-    .gte("created_at", start.toISOString());
+  // Headline totals aggregate in Postgres (v23 RPC) so a busy day never
+  // ships thousands of sale rows to this function.
+  let total = 0;
+  let txnCount = 0;
+  const { data: summary, error: sumErr } = await admin.rpc("sales_summary", {
+    p_business_id: business.id,
+    p_from: start.toISOString(),
+    p_to: now.toISOString(),
+  });
+  if (!sumErr && summary) {
+    total = Number(summary.total_sales || 0);
+    txnCount = Number(summary.txn_count || 0);
+  } else {
+    // Pre-v23 projects: fall back to fetching the day's rows.
+    const { data: sales } = await admin
+      .from("sales")
+      .select("grand_total_base")
+      .eq("business_id", business.id)
+      .neq("sale_type", "quotation")
+      .neq("status", "voided")
+      .neq("status", "held")
+      .gte("created_at", start.toISOString());
+    const rows = sales || [];
+    total = rows.reduce((a: number, s: any) => a + Number(s.grand_total_base || 0), 0);
+    txnCount = rows.length;
+  }
 
-  const rows = sales || [];
-  const total = rows.reduce((a: number, s: any) => a + Number(s.grand_total_base || 0), 0);
-  const ids = rows.map((s: any) => s.id);
-
+  // Payment split by method via an embedded filter (no id-list limits).
   const methodSplit: Record<string, number> = {};
-  if (ids.length) {
-    const { data: pays } = await admin
-      .from("payments")
-      .select("method, amount_base")
-      .in("sale_id", ids);
+  const { data: pays, error: payErr } = await admin
+    .from("payments")
+    .select("method, amount_base, sales!inner(business_id, created_at)")
+    .eq("sales.business_id", business.id)
+    .gte("sales.created_at", start.toISOString());
+  if (!payErr) {
     for (const p of pays || []) {
       const m = String(p.method || "other");
       methodSplit[m] = (methodSplit[m] || 0) + Number(p.amount_base || 0);
     }
   }
 
-  // Pending payments: outstanding customer balances + top debtors.
-  const { data: debtors } = await admin
-    .from("customers")
-    .select("name, balance")
-    .eq("business_id", business.id)
-    .gt("balance", 0)
-    .order("balance", { ascending: false })
-    .limit(200);
-  const outstanding = (debtors || []).reduce((a: number, c: any) => a + Number(c.balance || 0), 0);
-  const topDebtors = (debtors || []).slice(0, 5);
+  // Pending payments: aggregated server-side (v32 RPC); fallback for
+  // projects without it.
+  let outstanding = 0;
+  let debtorCount = 0;
+  let topDebtors: any[] = [];
+  const { data: totals, error: totErr } = await admin.rpc("customer_outstanding_totals", {
+    p_business_id: business.id,
+  });
+  if (!totErr && totals) {
+    outstanding = Number(totals.total || 0);
+    debtorCount = Number(totals.count || 0);
+    topDebtors = Array.isArray(totals.top) ? totals.top : [];
+  } else {
+    const { data: debtors } = await admin
+      .from("customers")
+      .select("name, balance")
+      .eq("business_id", business.id)
+      .gt("balance", 0)
+      .order("balance", { ascending: false })
+      .limit(200);
+    outstanding = (debtors || []).reduce((a: number, c: any) => a + Number(c.balance || 0), 0);
+    debtorCount = (debtors || []).length;
+    topDebtors = (debtors || []).slice(0, 5);
+  }
 
   const { count: heldCount } = await admin
     .from("sales")
@@ -275,10 +300,10 @@ async function buildEodDigest(business: any) {
     ccy,
     date: now.toISOString().slice(0, 10),
     total,
-    txnCount: rows.length,
+    txnCount,
     methodSplit,
     outstanding,
-    debtorCount: (debtors || []).length,
+    debtorCount,
     topDebtors,
     heldCount: heldCount || 0,
   };
@@ -371,36 +396,51 @@ async function reminderRecipients(business: any) {
     .eq("reminder_opt_out", false)
     .not("phone", "is", null)
     .order("balance", { ascending: false })
-    .limit(200);
+    .limit(500);
   let list = (customers || []).filter((c: any) => String(c.phone || "").trim());
   if (!list.length) return [];
 
-  // Cooldown: skip customers reminded within the window.
-  if (cooldown > 0) {
-    const { data: recent } = await admin
+  // Last *successful* reminder per customer drives both the cooldown and
+  // a fair rotation (never reminded first, then longest ago), so a large
+  // debtor book is worked through instead of the same top balances.
+  // Failed sends are absent here, so they retry on the next run.
+  const lastSent: Record<string, string> = {};
+  // Chunked .in() lists: PostgREST caps URL length, so hundreds of UUIDs
+  // cannot go in one filter.
+  for (const part of chunk(list.map((c: any) => c.id), 100)) {
+    const { data: history } = await admin
       .from("payment_reminders")
-      .select("customer_id")
+      .select("customer_id, created_at, status")
       .eq("business_id", business.id)
-      .gte("created_at", cooldownCutoff)
-      .in("customer_id", list.map((c: any) => c.id));
-    const reminded = new Set((recent || []).map((r: any) => r.customer_id));
-    list = list.filter((c: any) => !reminded.has(c.id));
+      .eq("status", "sent")
+      .in("customer_id", part)
+      .order("created_at", { ascending: false })
+      .limit(2000);
+    for (const h of history || []) {
+      if (!lastSent[h.customer_id]) lastSent[h.customer_id] = h.created_at;
+    }
   }
+  if (cooldown > 0) {
+    list = list.filter((c: any) => !lastSent[c.id] || lastSent[c.id] < cooldownCutoff);
+  }
+  list.sort((a: any, b: any) => (lastSent[a.id] || "").localeCompare(lastSent[b.id] || ""));
 
   // Optional days-overdue threshold: the customer's oldest unpaid sale
   // must be at least N days old.
   if (days > 0 && list.length) {
-    const { data: unpaid } = await admin
-      .from("sales")
-      .select("customer_id, created_at")
-      .eq("business_id", business.id)
-      .in("payment_status", ["credit", "partial", "unpaid"])
-      .neq("status", "voided")
-      .in("customer_id", list.map((c: any) => c.id))
-      .order("created_at", { ascending: true });
     const oldest: Record<string, string> = {};
-    for (const s of unpaid || []) {
-      if (!oldest[s.customer_id]) oldest[s.customer_id] = s.created_at;
+    for (const part of chunk(list.map((c: any) => c.id), 100)) {
+      const { data: unpaid } = await admin
+        .from("sales")
+        .select("customer_id, created_at")
+        .eq("business_id", business.id)
+        .in("payment_status", ["credit", "partial", "unpaid"])
+        .neq("status", "voided")
+        .in("customer_id", part)
+        .order("created_at", { ascending: true });
+      for (const s of unpaid || []) {
+        if (!oldest[s.customer_id]) oldest[s.customer_id] = s.created_at;
+      }
     }
     const cutoff = Date.now() - days * 864e5;
     list = list.filter((c: any) => {
@@ -567,6 +607,12 @@ async function sendWhatsapp(phone: string, message: string, business?: any) {
     success: false,
     note: "WhatsApp not configured. Set WHATSAPP_PROVIDER (africastalking|twilio|meta) + secrets on this function, or enable Africa's Talking WhatsApp per business in Settings.",
   };
+}
+
+function chunk<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
 }
 
 function json(body: unknown, status = 200) {
