@@ -91,6 +91,15 @@ const lazyRoute = (path, fnName) => async (root) => {
   return mod[fnName](root);
 };
 
+// Accountant role: back-office read/report access only (no selling,
+// stock ops, HRM admin or platform screens). Enforced in nav wiring
+// AND navigateTo; database RLS remains the real security boundary.
+const ACCOUNTANT_ROUTES = new Set([
+  "dashboard", "reports", "accounting", "bi", "customers", "suppliers",
+  "sales", "efris", "quotations", "orders", "audit", "invoices",
+  "notifications", "notifications_center", "profile", "billing",
+]);
+
 const ROUTES = {
   dashboard: { title: "Dashboard", render: lazyRoute("./uganda-pos-view-dashboard.js", "renderDashboard") },
   pos: { title: "Sell (POS)", render: lazyRoute("./uganda-pos-view-pos.js", "renderPOS") },
@@ -148,6 +157,9 @@ async function navigateTo(route) {
   // Everyone else needs an active trial/subscription for anything but Billing.
   if (!STATE.isSuperadmin && route !== "billing" && !isSubscriptionActive()) {
     route = "billing";
+  }
+  if (STATE.appUser?.role === "accountant" && !ACCOUNTANT_ROUTES.has(route)) {
+    route = "dashboard";
   }
 
   // Business-model gates: services don't sell stock, etc.
@@ -240,6 +252,10 @@ function wireShell() {
       return;
     }
     if (roles && !hasRole(...roles.split(","))) {
+      link.style.display = "none";
+      return;
+    }
+    if (STATE.appUser?.role === "accountant" && route && !ACCOUNTANT_ROUTES.has(route)) {
       link.style.display = "none";
       return;
     }

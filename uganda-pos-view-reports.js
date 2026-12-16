@@ -143,6 +143,53 @@ function sharePct(part, total) {
   return total > 0 ? ((part / total) * 100).toFixed(1) + "%" : "—";
 }
 
+function downloadVatWorkbook(d) {
+  if (!d) { toast("Run the tax report first", "error"); return; }
+  const money = (v) => Number(v || 0).toFixed(2);
+  const catRows = Object.entries(d.groups || {}).map(([code, g]) => [
+    code,
+    `${STATE.taxCategories.find((x) => x.code === code)?.rate || 0}%`,
+    g.items || 0,
+    money(g.net),
+    money(g.vat),
+    money(g.gross),
+  ]);
+  const expRows = (d.expenses || []).map((e) => [
+    e.expense_date || "",
+    e.category || "",
+    e.description || "",
+    e.payment_method || "",
+    money(e.amount_base ?? e.amount),
+  ]);
+  const table = (head, rows) =>
+    `<table><tr>${head.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(String(c ?? ""))}</td>`).join("")}</tr>`).join("")}</table>`;
+  const html = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="UTF-8"><style>body{font-family:Calibri,sans-serif}table{border-collapse:collapse;margin-bottom:18px}td,th{border:1px solid #999;padding:4px 8px;text-align:left}th{background:#eee}</style></head><body>
+  <h2>VAT Report — ${escapeHtml(STATE.business.name || "")}</h2>
+  <p>Period: ${escapeHtml(d.from)} to ${escapeHtml(d.to)} · Generated ${new Date().toLocaleString("en-UG")}</p>
+  <h3>Output VAT by Category</h3>
+  ${table(["Category", "Rate", "Items", "Net Amount", "VAT Amount", "Gross Amount"], catRows)}
+  <h3>Summary</h3>
+  <table>
+    <tr><td>Output VAT collected</td><td>${money(d.totalVat)}</td></tr>
+    <tr><td>Less: Input VAT claimed</td><td>Not tracked in POS — from supplier invoices</td></tr>
+    <tr><td><b>Net VAT payable (before input credits)</b></td><td><b>${money(d.totalVat)}</b></td></tr>
+    <tr><td>Net sales (excl. VAT)</td><td>${money(d.totalNet)}</td></tr>
+    <tr><td>Gross sales (incl. VAT)</td><td>${money(d.totalGross)}</td></tr>
+    <tr><td>Memo: Expenses in period (base ccy)</td><td>${money(d.totalExpenses)}</td></tr>
+  </table>
+  <h3>Expenses in Period (memo — input VAT not netted)</h3>
+  ${table(["Date", "Category", "Description", "Method", "Amount (base)"], expRows)}
+  <p>Estimate only — consult your tax advisor for the official URA VAT return.</p>
+  </body></html>`;
+  const blob = new Blob(["\ufeff" + html], { type: "application/vnd.ms-excel" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `vat-return-${d.from}-to-${d.to}.xls`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export async function renderReports(root) {
   const range = defaultRange();
   let activeTab = "sales";
@@ -551,10 +598,13 @@ async function renderPurchasesTab(output, range) {
 // ── TAX (VAT) REPORT ─────────────────────────────────────────────────
 async function renderTaxTab(output, range) {
   output.innerHTML = `
-    <div class="card">${rangeFormHtml("tax", range)}</div>
+    <div class="card">${rangeFormHtml("tax", range)}
+      <button class="btn btn-secondary btn-sm" id="tax-workbook-btn" style="margin-top:8px;">📊 VAT Workbook (.xls)</button>
+    </div>
     <div id="tax-output"><div class="empty-state">Loading…</div></div>`;
 
   let lastTaxRows = [];
+  let lastTaxData = null;
 
   $("tax-run").addEventListener("click", () => load());
   $("tax-export").addEventListener("click", () => {
@@ -566,6 +616,7 @@ async function renderTaxTab(output, range) {
       );
     });
   });
+  $("tax-workbook-btn")?.addEventListener("click", () => { load().then(() => downloadVatWorkbook(lastTaxData)); });
   wireRangePresets("tax", () => load());
   await load();
 
@@ -584,7 +635,7 @@ async function renderTaxTab(output, range) {
       }),
       supabase
         .from("expenses")
-        .select("amount, amount_base, currency_code, category")
+        .select("amount, amount_base, currency_code, category, expense_date, description, payment_method")
         .eq("business_id", STATE.business.id)
         .gte("expense_date", from)
         .lte("expense_date", to),
@@ -628,6 +679,7 @@ async function renderTaxTab(output, range) {
       0,
     );
 
+    lastTaxData = { from, to, groups: taxGroups, totalVat: totalVatSales, totalNet: totalNetSales, totalGross: totalGrossSales, totalExpenses, expenses: expenses || [] };
     lastTaxRows = Object.entries(taxGroups).map(([code, g]) => [
       code,
       `${STATE.taxCategories.find((t) => t.code === code)?.rate || 0}%`,

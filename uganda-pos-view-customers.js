@@ -33,6 +33,16 @@ export async function renderCustomers(root) {
         <button class="btn btn-secondary" id="import-customers-btn">📥 Import CSV</button>
       </div>
     </div>
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-title">⭐ Loyalty Program</div>
+      <div class="field-row" style="align-items:end;">
+        <div class="field"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="loy-enabled" ${STATE.business.loyalty_enabled ? "checked" : ""} style="width:auto;" /> Enabled</label></div>
+        <div class="field"><label>Earn 1 pt per (base ccy)</label><input id="loy-earn" type="number" min="1" step="1" value="${STATE.business.loyalty_earn_per_unit || 1000}" /></div>
+        <div class="field"><label>1 pt worth (base ccy)</label><input id="loy-redeem" type="number" min="0" step="0.01" value="${STATE.business.loyalty_redeem_value || 10}" /></div>
+        <button class="btn btn-secondary" id="loy-save">Save</button>
+      </div>
+      <p class="help-text">Points are earned on the amount paid (excluding redemptions) and printed on receipts.</p>
+    </div>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Name</th><th>Phone</th><th>TIN</th><th>Address</th><th>Balance</th><th>Actions</th></tr></thead>
@@ -43,6 +53,17 @@ export async function renderCustomers(root) {
   renderTable();
   $("add-customer-btn").addEventListener("click", () => openCustomerModal());
   $("import-customers-btn")?.addEventListener("click", () => openCustomerImportModal());
+  $("loy-save")?.addEventListener("click", async () => {
+    const updates = {
+      loyalty_enabled: $("loy-enabled")?.checked || false,
+      loyalty_earn_per_unit: Math.max(1, Number($("loy-earn")?.value || 1000)),
+      loyalty_redeem_value: Math.max(0.01, Number($("loy-redeem")?.value || 10)),
+    };
+    const { error } = await supabase.from("businesses").update(updates).eq("id", STATE.business.id);
+    if (error) { toast("Failed: " + error.message, "error"); return; }
+    Object.assign(STATE.business, updates);
+    toast("Loyalty settings saved", "success");
+  });
 }
 
 function renderTable() {

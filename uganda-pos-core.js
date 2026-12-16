@@ -382,6 +382,8 @@ export function buildEscPosReceipt(sale, business, opts = {}) {
   if (sale.subtotal != null) row("Subtotal", money(Number(sale.subtotal) * (code === (business?.base_currency || code) ? fx : 1)));
   row("TOTAL", money(sale.grand_total_base ?? sale.grand_total));
   if (sale.vat_total != null) row("VAT (incl)", money(Number(sale.vat_total) * fx));
+  if (Number(sale.loyalty_redeemed || 0) > 0) row("Loyalty redeemed", `-${Number(sale.loyalty_redeemed)} pts`);
+  if (Number(sale.loyalty_earned || 0) > 0) row("Loyalty earned", `+${Number(sale.loyalty_earned)} pts${sale.loyalty_balance != null ? ` (bal ${Number(sale.loyalty_balance)})` : ""}`);
   (sale.payments || []).forEach((p) => row(`Paid (${p.method})`, money(p.amount_base ?? p.amount)));
   const fdn = sale.fiscal_invoice_number || sale.efris?.fiscal_invoice_number;
   if (fdn) {
@@ -519,6 +521,8 @@ export function thermalReceiptHtml(opts = {}) {
   const discountRow = tpl.showDiscount && discountTotal > 0 ? `<tr><td>Discount</td><td class="text-right">- ${fmtMoney(discountTotal)}</td></tr>` : "";
   const vatRow = tpl.showTaxBreakdown ? `<tr><td>VAT (incl.)</td><td class="text-right">${fmtMoney(vatTotal)}</td></tr>` : "";
   const totalRow = `<tr><td class="bold" style="border-top:1px solid #000;">TOTAL</td><td class="text-right bold" style="border-top:1px solid #000;color:${color};">${fmtMoney(grandTotal)}</td></tr>`;
+  const loyaltyRedeemedRow = Number(sale.loyalty_redeemed || 0) > 0 ? `<tr><td>Loyalty redeemed</td><td class="text-right">-${Number(sale.loyalty_redeemed)} pts</td></tr>` : "";
+  const loyaltyEarnedRow = Number(sale.loyalty_earned || 0) > 0 ? `<tr><td>Loyalty earned</td><td class="text-right">+${Number(sale.loyalty_earned)} pts${sale.loyalty_balance != null ? ` (bal ${Number(sale.loyalty_balance)})` : ""}</td></tr>` : "";
 
   const footerHtml = tpl.showFooter ? `<div class="center small" style="margin-top:6px;">${escapeHtml(footNote || tpl.footerText)}</div>` : "";
   const verifyHtml = business.efris_live_enabled && sale.fiscal_invoice_number
@@ -553,6 +557,8 @@ export function thermalReceiptHtml(opts = {}) {
         ${discountRow}
         ${vatRow}
         ${totalRow}
+        ${loyaltyRedeemedRow}
+        ${loyaltyEarnedRow}
       </table>
       <hr style="border-color:${color};" />
       ${verifyHtml}

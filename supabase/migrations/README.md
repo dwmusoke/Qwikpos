@@ -83,4 +83,5 @@ same result, nothing tracks what has been applied.
 | *(new)* seed `ai_assistant` plan feature (Pro) | `20260102130000_v24_ai_plan_gate.sql` |
 | *(new)* receipt share tokens + public receipt RPC | `20260102140000_v25_receipt_share_links.sql` |
 | *(new)* sales.source + recurring invoice schedules | `20260102150000_v26_invoices_recurring.sql` |
+| *(new)* loyalty program + accounting period lock | `20260102160000_v27_loyalty_period_lock.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |

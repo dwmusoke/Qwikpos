@@ -91,6 +91,7 @@ export async function renderAccounting(root) {
         ["pnl", "📈 Profit &amp; Loss"],
         ["balance", "🏦 Balance Sheet"],
         ["cashflow", "💵 Cash Flow"],
+        ["periods", "🔒 Period Lock"],
       ]
         .map(
           ([key, label]) =>
@@ -125,7 +126,67 @@ export async function renderAccounting(root) {
     else if (acctTab === "pnl") await renderPnlTab(body);
     else if (acctTab === "balance") await renderBalanceSheetTab(body);
     else if (acctTab === "cashflow") await renderCashFlowTab(body);
+    else if (acctTab === "periods") await renderPeriodsTab(body);
   }
+}
+
+async function renderPeriodsTab(body) {
+  const { data: locked } = await supabase
+    .from("accounting_periods")
+    .select("period_month")
+    .eq("business_id", STATE.business.id);
+  const lockedSet = new Set((locked || []).map((r) => String(r.period_month).slice(0, 7)));
+  const now = new Date();
+  const months = [];
+  for (let i = 11; i >= 0; i--) months.push(new Date(now.getFullYear(), now.getMonth() - i, 1));
+  const isAdmin = hasRole("admin") || STATE.isSuperadmin;
+
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-title">🔒 Accounting Period Lock</div>
+      <p class="help-text">Locking a month blocks sales, expenses and journal entries dated in that month from being created, changed or deleted (enforced in the database). Unlocking requires an admin and is audit-logged.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Period</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          ${months.map((d) => {
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+            const isLocked = lockedSet.has(key);
+            return `<tr>
+              <td><b>${d.toLocaleDateString("en-UG", { month: "long", year: "numeric" })}</b></td>
+              <td>${isLocked ? '<span class="badge badge-red">Locked</span>' : '<span class="badge badge-green">Open</span>'}</td>
+              <td>${isLocked
+                ? (isAdmin ? `<button class="btn btn-secondary btn-sm" data-unlock-period="${key}">Unlock</button>` : "")
+                : `<button class="btn btn-secondary btn-sm" data-lock-period="${key}">Lock period</button>`}</td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table></div>
+    </div>`;
+
+  body.querySelectorAll("[data-lock-period]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.lockPeriod;
+      if (!confirm(`Lock ${key}? Entries dated in this month can no longer be changed.`)) return;
+      const { error } = await supabase.from("accounting_periods")
+        .insert({ business_id: STATE.business.id, period_month: `${key}-01`, locked_by: STATE.appUser?.id || null });
+      if (error) { toast("Failed: " + error.message, "error"); return; }
+      await logAuditAction({ action: "period_lock", entityType: "accounting_period", entityId: null, entityName: key });
+      toast("Period locked", "success");
+      await renderPeriodsTab(body);
+    }),
+  );
+  body.querySelectorAll("[data-unlock-period]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.unlockPeriod;
+      if (!confirm(`Unlock ${key}? Entries in this month become editable again.`)) return;
+      const { error } = await supabase.from("accounting_periods")
+        .delete().eq("business_id", STATE.business.id).eq("period_month", `${key}-01`);
+      if (error) { toast("Failed: " + error.message, "error"); return; }
+      await logAuditAction({ action: "period_unlock", entityType: "accounting_period", entityId: null, entityName: key });
+      toast("Period unlocked", "success");
+      await renderPeriodsTab(body);
+    }),
+  );
 }
 
 function periodPickerHtml(key, id) {

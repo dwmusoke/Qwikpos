@@ -35,6 +35,9 @@ let posActiveCategory = "all";
 let posActiveBrand = "all";
 let posGridExpanded = false;
 let posGridFilterKey = "";
+let posRedeemPoints = 0;
+let posRedeemValue = 0; // sale-currency value of posRedeemPoints
+let posRedeemClientId = null;
 let posMode = "sale"; // 'sale' | 'quotation'
 let posBranchId = null; // null = default branch
 let posDelivery = false;
@@ -933,6 +936,19 @@ function openCheckoutModal() {
       ` : ""}
     </div>
 
+    ${STATE.business?.loyalty_enabled && customer ? `
+    <div style="margin-bottom:14px;padding:12px;background:var(--surface-2);border-radius:var(--radius-sm);">
+      <div style="display:flex;justify-content:space-between;font-size:13px;">
+        <span style="color:var(--text-muted);">⭐ Loyalty points</span>
+        <span style="font-weight:600;">${Number(customer.loyalty_points || 0)} pts = ${fmtMoneyRaw(Number(customer.loyalty_points || 0) * Number(STATE.business.loyalty_redeem_value || 10), STATE.business.base_currency || posSaleCurrency)}</span>
+      </div>
+      <div class="field-row" style="align-items:end;margin-top:6px;">
+        <div class="field"><label>Use points</label><input id="redeem-points" type="number" min="0" step="1" placeholder="0" ${navigator.onLine ? "" : "disabled"} /></div>
+        <button class="btn btn-secondary btn-sm" id="redeem-apply" type="button" ${navigator.onLine ? "" : "disabled"}>Apply</button>
+        <span class="text-muted" id="redeem-value-note" style="font-size:12px;">${navigator.onLine ? "" : "Needs connection"}</span>
+      </div>
+    </div>` : ""}
+
     <div style="margin-bottom:14px;">
       <div style="font-size:13px;font-weight:600;margin-bottom:8px;">Payment Method</div>
       <div id="pay-rows">${renderRows()}</div>
@@ -954,6 +970,7 @@ function openCheckoutModal() {
             paid +=
               parseFloat(r.querySelector('[data-field="amount"]').value) || 0;
           });
+          paid += posRedeemValue || 0;
           const balance =
             Math.round((finalTotal - paid + Number.EPSILON) * 100) / 100;
           $("pay-balance-row").innerHTML =
@@ -966,6 +983,22 @@ function openCheckoutModal() {
         $("add-pay-row").addEventListener("click", () => {
           paymentRows.push({ id: uid(), method: "cash", amount: 0 });
           $("pay-rows").innerHTML = renderRows();
+          updateBalance();
+        });
+
+        $("redeem-apply")?.addEventListener("click", () => {
+          const pts = parseInt($("redeem-points")?.value || "0", 10) || 0;
+          const redeemValue = Number(STATE.business?.loyalty_redeem_value || 10);
+          const rate = STATE.rates[posSaleCurrency] ?? 1;
+          if (pts < 0) return;
+          if (pts > Number(customer?.loyalty_points || 0)) { toast("Customer does not have enough points", "error"); return; }
+          const valueSale = Math.round(((pts * redeemValue) / rate) * 100) / 100;
+          if (valueSale > finalTotal) { toast("Points value exceeds the amount due", "error"); return; }
+          posRedeemPoints = pts;
+          posRedeemValue = valueSale;
+          posRedeemClientId = pts > 0 ? (posRedeemClientId || crypto.randomUUID()) : null;
+          const note = $("redeem-value-note");
+          if (note) note.textContent = pts > 0 ? `−${fmtMoneyRaw(valueSale, posSaleCurrency)} from ${pts} pts` : "";
           updateBalance();
         });
 
@@ -984,6 +1017,10 @@ function openCheckoutModal() {
             return;
           }
 
+          if (posRedeemPoints > 0 && posRedeemValue > 0) {
+            payments.push({ method: "loyalty_points", amount: posRedeemValue, clientRef: posRedeemClientId });
+          }
+
           const cartCustomer = STATE.customers.find((c) => c.id === STATE.cartCustomerId);
           if (cartCustomer?.tin && !isValidUgandaTin(cartCustomer.tin)) {
             toast(`"${cartCustomer.name}" has an invalid TIN (${cartCustomer.tin}). B2B/B2G invoices require a valid Uganda TIN — fix it in Customers.`, "error", 6000);
@@ -997,6 +1034,9 @@ function openCheckoutModal() {
             closeModal();
             STATE.cart = [];
             posDiscountInput = 0;
+            posRedeemPoints = 0;
+            posRedeemValue = 0;
+            posRedeemClientId = null;
             posDelivery = false;
             posDeliveryAddress = "";
             posDeliveryLocation = "";
@@ -1032,6 +1072,29 @@ async function finalizeSale(payments) {
     : totalPaid >= finalTotal
       ? "paid"
       : "partial";
+
+  // Loyalty redemption (v27): debit points atomically before submitting
+  // the sale. Idempotent per checkout attempt via clientRef — a retry of
+  // this same checkout does not double-debit. Online only.
+  const bizLoyalty = STATE.business || {};
+  const pointsTender = payments.find((p) => p.method === "loyalty_points");
+  let loyaltyRedeemed = 0;
+  if (pointsTender && bizLoyalty.loyalty_enabled && STATE.cartCustomerId) {
+    if (!navigator.onLine) throw new Error("Loyalty redemption needs a connection — remove the points or reconnect.");
+    const redeemValue = Number(bizLoyalty.loyalty_redeem_value || 10);
+    const pts = Math.round((Number(pointsTender.amount) * exchangeRate) / redeemValue);
+    if (pts > 0) {
+      const { data: newBalance, error: redeemErr } = await supabase.rpc("redeem_loyalty_points", {
+        p_customer_id: STATE.cartCustomerId,
+        p_points: pts,
+        p_client_sale_id: pointsTender.clientRef || null,
+      });
+      if (redeemErr) throw redeemErr;
+      loyaltyRedeemed = pts;
+      const cust = STATE.customers.find((c) => c.id === STATE.cartCustomerId);
+      if (cust && newBalance != null) cust.loyalty_points = Number(newBalance);
+    }
+  }
 
   const items = lines.map((l) => ({
     product_id: l.productId,
@@ -1077,6 +1140,7 @@ async function finalizeSale(payments) {
     contact_email: posContactEmail || null,
     notes: orderNotes.join(" | ") || null,
     client_sale_id: crypto.randomUUID(),
+    loyalty_redeemed: loyaltyRedeemed,
     items,
     payments: payments.map((p) => ({
       method: p.method,
@@ -1143,6 +1207,7 @@ export async function submitSaleToSupabase(payload) {
         branch_id: payload.branch_id || STATE.branch?.id,
         sale_number: saleNumber,
         client_sale_id: payload.client_sale_id || null,
+        loyalty_redeemed: payload.loyalty_redeemed || 0,
         customer_id: payload.customer_id,
         cashier_id: STATE.appUser.id,
         currency_code: payload.currency_code,
@@ -1211,6 +1276,24 @@ export async function submitSaleToSupabase(payload) {
       })),
     );
     if (paymentsErr) throw paymentsErr;
+  }
+
+  // Loyalty earn credit (idempotent per sale via sales.loyalty_credited):
+  // runs on fresh and resumed paths so a crash before crediting on the
+  // first attempt still credits exactly once on retry.
+  sale.loyalty_redeemed = Number(payload.loyalty_redeemed || 0);
+  if (sale.customer_id && STATE.business?.loyalty_enabled) {
+    try {
+      const { data: loy } = await supabase.rpc("credit_sale_loyalty", { p_sale_id: sale.id });
+      if (loy) {
+        sale.loyalty_earned = Number(loy.earned || 0);
+        sale.loyalty_balance = Number(loy.balance || 0);
+        const cust = STATE.customers.find((c) => c.id === sale.customer_id);
+        if (cust && loy.balance != null) cust.loyalty_points = Number(loy.balance);
+      }
+    } catch (e) {
+      console.warn("Loyalty credit failed (sale still recorded):", e);
+    }
   }
 
   // Audit log (skipped on idempotent resume — already recorded)
@@ -1699,6 +1782,8 @@ export function receiptHtml(sale, opts = {}) {
         ${tpl.showDiscount ? `<tr><td>Discount</td><td style="text-align:right;">- ${fmtMoneyRaw(discountTotal, sale.currency_code)}</td></tr>` : ""}
         ${tpl.showTaxBreakdown ? `<tr><td>VAT (incl.)</td><td style="text-align:right;">${fmtMoneyRaw(vatTotal, sale.currency_code)}</td></tr>` : ""}
         <tr><td><b>TOTAL</b></td><td style="text-align:right;"><b style="color:${color};">${fmtMoneyRaw(grandTotal, sale.currency_code)}</b></td></tr>
+        ${Number(sale.loyalty_redeemed || 0) > 0 ? `<tr><td>Loyalty redeemed</td><td style="text-align:right;">-${Number(sale.loyalty_redeemed)} pts</td></tr>` : ""}
+        ${Number(sale.loyalty_earned || 0) > 0 ? `<tr><td>Loyalty earned</td><td style="text-align:right;">+${Number(sale.loyalty_earned)} pts${sale.loyalty_balance != null ? ` (bal ${Number(sale.loyalty_balance)})` : ""}</td></tr>` : ""}
       </table>
       <hr style="border-color:${color};"/>
       ${tpl.showFooter ? `<div class="center">${escapeHtml(footNote || tpl.footerText)}</div>` : ""}

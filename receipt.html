@@ -64,7 +64,7 @@
         const data = await res.json();
         if (!data?.sale) { fail("This receipt link is invalid or has been revoked."); throw new Error("notfound"); }
 
-        const { sale, items, payments, business, efris } = data;
+        const { sale, items, payments, business, efris, customer } = data;
         const money = (v, code) => fmtMoneyRaw(Number(v || 0), code || sale.currency_code || "UGX");
         const fx = Number(sale.exchange_rate || 1);
         const isBase = (sale.currency_code || "UGX") === (business?.base_currency || sale.currency_code);
@@ -114,6 +114,8 @@
             <table class="totals" style="margin-top:10px;">
               ${sale.discount_total ? `<tr><td>Discount</td><td class="num">−${money(Number(sale.discount_total) * fx, business?.base_currency || sale.currency_code)}</td></tr>` : ""}
               <tr><td>VAT (incl.)</td><td class="num">${money(Number(sale.vat_total || 0) * fx, business?.base_currency || sale.currency_code)}</td></tr>
+              ${Number(sale.loyalty_redeemed || 0) > 0 ? `<tr><td>Loyalty redeemed</td><td class="num">−${Number(sale.loyalty_redeemed)} pts</td></tr>` : ""}
+              ${Number(sale.loyalty_earned || 0) > 0 ? `<tr><td>Loyalty earned</td><td class="num">+${Number(sale.loyalty_earned)} pts${customer?.loyalty_points != null ? ` (bal ${Number(customer.loyalty_points)})` : ""}</td></tr>` : ""}
               ${payRows}
               <tr class="grand"><td>TOTAL</td><td class="num">${money(sale.grand_total_base ?? sale.grand_total, sale.grand_total_base != null ? business?.base_currency || sale.currency_code : sale.currency_code)}</td></tr>
             </table>
