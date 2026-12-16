@@ -222,6 +222,8 @@ export async function renderReports(root) {
       <button class="chip" data-tab="register">Register Report</button>
       <button class="chip" data-tab="agents">Sales Reps &amp; Commissions</button>
       <button class="chip" data-tab="contacts">Supplier &amp; Customer Report</button>
+      <button class="chip" data-tab="paymentaccount">Payment Account Report</button>
+      <button class="chip" data-tab="staff">Service Staff Report</button>
     </div>
     <div id="report-content"></div>
   `;
@@ -258,6 +260,8 @@ export async function renderReports(root) {
     else if (activeTab === "register") await renderRegisterReport(content, r);
     else if (activeTab === "agents") await renderAgentsReport(content, r);
     else if (activeTab === "contacts") await renderContactsReport(content);
+    else if (activeTab === "paymentaccount") await renderPaymentAccountReport(content, r);
+    else if (activeTab === "staff") await renderServiceStaffReport(content, r);
   }
 }
 
@@ -1547,4 +1551,128 @@ async function renderContactsReport(output) {
         </table></div>
       </div>
     </div>`;
+}
+
+// ── Payment Account Report (v30) ────────────────────────────────────
+// Per-account statement from payments, expenses, supplier payments,
+// deposits and transfers. Opening is derived from the current balance
+// minus postings since the range start, so opening + flows = closing
+// reconciles with the Account Balances tab.
+async function renderPaymentAccountReport(output, range) {
+  const { data: accounts, error: acctErr } = await supabase
+    .from("account_balances")
+    .select("*")
+    .eq("business_id", STATE.business.id)
+    .order("account_name");
+  if (acctErr) { output.innerHTML = `<div class="empty-state">Could not load accounts: ${escapeHtml(acctErr.message)}</div>`; return; }
+  const accountList = accounts || [];
+  output.innerHTML = `
+    <div class="card">
+      <div class="field-row" style="align-items:end;">
+        <div class="field" style="flex:2;"><label>Account</label>
+          <select id="pacct-account">${accountList.map((a) => `<option value="${a.account_name}">${escapeHtml(a.account_name.replace(/_/g, " "))} (${fmtMoney(a.balance)})</option>`).join("")}</select></div>
+        <div class="field"><label>From</label><input type="date" id="pacct-from" value="${range.from}" /></div>
+        <div class="field"><label>To</label><input type="date" id="pacct-to" value="${range.to}" /></div>
+        <button class="btn btn-primary" id="pacct-run">Run Report</button>
+        <button class="btn btn-secondary" id="pacct-export">Export CSV</button>
+      </div>
+      <div class="field-row" style="margin-top:8px;gap:6px;">
+        ${RANGE_PRESETS.map(([k, label]) => `<button class="btn btn-secondary btn-sm" data-preset="${k}" data-preset-for="pacct">${label}</button>`).join("")}
+      </div>
+    </div>
+    <div id="pacct-output"><div class="empty-state">Choose an account and run the report.</div></div>`;
+
+  let last = null;
+  const load = async () => {
+    if (!rangeValid("pacct")) return;
+    const account = $("pacct-account")?.value;
+    if (!account) { toast("No payment account configured yet", "error"); return; }
+    const from = $("pacct-from").value;
+    const to = $("pacct-to").value;
+    const out = $("pacct-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase.rpc("payment_account_statement", {
+      p_business_id: STATE.business.id,
+      p_account: account,
+      p_from: `${from}T00:00:00`,
+      p_to: `${to}T23:59:59`,
+    });
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load statement: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || null;
+    if (!last) { out.innerHTML = `<div class="empty-state">No data for this account.</div>`; return; }
+    const rows = last.rows || [];
+    const KIND_ICON = { payment: "🧾", expense: "💸", supplier_payment: "📦", deposit: "🏦", transfer_in: "⬅️", transfer_out: "➡️" };
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Opening Balance", fmtMoney(last.opening))}
+        ${kpiCard("Money In", fmtMoney(last.inflow), "", "var(--success)")}
+        ${kpiCard("Money Out", fmtMoney(last.outflow), "", "var(--danger)")}
+        ${kpiCard("Closing Balance", fmtMoney(last.closing), `current balance ${fmtMoney(last.current_balance)}`)}
+      </div>
+      <div class="card"><div class="card-title" style="text-transform:capitalize;">${escapeHtml(String(account).replace(/_/g, " "))} Statement (${from} → ${to})</div>
+      <div class="table-wrap" style="max-height:540px;overflow-y:auto;"><table>
+        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>In</th><th>Out</th></tr></thead>
+        <tbody>
+          <tr style="background:var(--surface-2);font-weight:700;"><td colspan="3">Opening Balance</td><td></td><td>${fmtMoney(last.opening)}</td></tr>
+          ${rows.length ? rows.map((r) => `<tr>
+            <td style="white-space:nowrap;">${fmtDate(r.entry_date)}</td>
+            <td style="white-space:nowrap;">${KIND_ICON[r.kind] || "•"} ${escapeHtml(String(r.kind).replace(/_/g, " "))}</td>
+            <td>${escapeHtml(r.description || "—")}</td>
+            <td style="color:var(--success);">${Number(r.inflow) ? fmtMoney(r.inflow) : ""}</td>
+            <td style="color:var(--danger);">${Number(r.outflow) ? fmtMoney(r.outflow) : ""}</td></tr>`).join("") : `<tr><td colspan="5"><div class="empty-state">No movements in this range.</div></td></tr>`}
+          <tr style="background:var(--surface-2);font-weight:700;"><td colspan="3">Closing Balance</td><td></td><td>${fmtMoney(last.closing)}</td></tr>
+        </tbody>
+      </table></div></div>`;
+  };
+  $("pacct-run")?.addEventListener("click", load);
+  $("pacct-export")?.addEventListener("click", () => {
+    if (!last) { toast("Run the report first", "error"); return; }
+    downloadCsv([
+      ["Opening", "", "", "", Number(last.opening).toFixed(2)],
+      ...(last.rows || []).map((r) => [r.entry_date, r.kind, r.description || "", Number(r.inflow || 0).toFixed(2), Number(r.outflow || 0).toFixed(2)]),
+      ["Closing", "", "", "", Number(last.closing).toFixed(2)],
+    ], "Date,Type,Description,In,Out", `payment-account-${last.account}.csv`);
+  });
+  wireRangePresets("pacct", () => load());
+}
+
+// ── Service Staff Report (v30) ──────────────────────────────────────
+async function renderServiceStaffReport(output, range) {
+  rangedReportShell(output, "staffrep", range);
+  let last = [];
+  const load = async () => {
+    const r = rpcRange("staffrep");
+    if (!r) return;
+    const out = $("staffrep-output");
+    out.innerHTML = `<div class="empty-state">Crunching numbers…</div>`;
+    const { data, error } = await supabase.rpc("service_staff_report", {
+      p_business_id: STATE.business.id, p_from: r.fromTs, p_to: r.toTs,
+    });
+    if (error) { out.innerHTML = `<div class="empty-state">Could not load report: ${escapeHtml(error.message)}</div>`; return; }
+    last = data || [];
+    const revenue = last.reduce((a, x) => a + Number(x.revenue || 0), 0);
+    const shifts = last.reduce((a, x) => a + Number(x.shifts || 0), 0);
+    const variance = last.reduce((a, x) => a + Number(x.cash_variance || 0), 0);
+    out.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:16px;">
+        ${kpiCard("Staff", last.length)}
+        ${kpiCard("Team Revenue", fmtMoney(revenue))}
+        ${kpiCard("Shifts Worked", shifts)}
+        ${kpiCard("Net Cash Variance", fmtMoney(variance), "", variance !== 0 ? "var(--danger)" : "")}
+      </div>
+      <div class="card"><div class="card-title">Service Staff Report (${r.from} → ${r.to})</div>
+      <div class="table-wrap" style="max-height:560px;overflow-y:auto;"><table>
+        <thead><tr><th>Staff</th><th>Role</th><th>Sales</th><th>Revenue</th><th>Items</th><th>Shifts</th><th>Shift Hours</th><th>Cash Variance</th><th>Attendance</th></tr></thead>
+        <tbody>${last.length ? last.map((x) => `<tr>
+          <td><b>${escapeHtml(x.staff_name)}</b></td>
+          <td><span class="badge badge-blue">${escapeHtml(String(x.role || "—").replace(/_/g, " "))}</span></td>
+          <td>${x.sales_count}</td><td>${fmtMoney(x.revenue)}</td><td>${x.items}</td>
+          <td>${x.shifts}</td><td>${Number(x.shift_hours || 0).toFixed(1)}h</td>
+          <td style="color:${Number(x.cash_variance || 0) !== 0 ? "var(--danger)" : "var(--success)"};font-weight:700;">${fmtMoney(x.cash_variance)}</td>
+          <td>${Number(x.attendance_days || 0)} days · ${Number(x.attendance_hours || 0).toFixed(1)}h</td></tr>`).join("") : `<tr><td colspan="9"><div class="empty-state">No staff in this business yet.</div></td></tr>`}</tbody>
+      </table></div></div>`;
+  };
+  await wireRanged("staffrep", load, () =>
+    downloadCsv(last.map((x) => [x.staff_name, x.role || "", x.sales_count, Number(x.revenue || 0).toFixed(2), x.items, x.shifts, Number(x.shift_hours || 0).toFixed(1), Number(x.cash_variance || 0).toFixed(2), x.attendance_days, Number(x.attendance_hours || 0).toFixed(1)]),
+      "Staff,Role,Sales,Revenue,Items,Shifts,Shift Hours,Cash Variance,Attendance Days,Attendance Hours", "service-staff-report.csv"));
 }

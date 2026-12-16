@@ -86,4 +86,5 @@ same result, nothing tracks what has been applied.
 | *(new)* loyalty program + accounting period lock | `20260102160000_v27_loyalty_period_lock.sql` |
 | *(new)* atomic transfers/deposits + balance sync + period-lock extension | `20260102170000_v28_transfers_deposits_atomic.sql` |
 | *(new)* customer/price groups, cash shifts, agents &amp; commissions, expense categories, held drafts, sales import, warranties, role permissions, report RPCs | `20260102180000_v29_groups_shifts_agents_reports.sql` |
+| *(new)* payment account statement + service staff report RPCs | `20260102190000_v30_account_statement_staff_report.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |
