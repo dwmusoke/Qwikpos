@@ -125,7 +125,7 @@ returns table(
   attendance_days bigint, attendance_hours numeric
 )
 language sql stable security invoker set search_path = public as $$
-  select au.id as staff_id, coalesce(au.full_name, au.email, 'Staff') as staff_name, au.role,
+  select au.id as staff_id, coalesce(au.full_name, 'Staff') as staff_name, au.role,
     coalesce(s.sales_count, 0), coalesce(s.revenue, 0), coalesce(s.items, 0),
     coalesce(sh.shifts, 0), coalesce(sh.shift_hours, 0), coalesce(sh.cash_variance, 0),
     coalesce(att.days, 0), coalesce(att.hours, 0)
