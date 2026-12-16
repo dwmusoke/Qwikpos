@@ -152,6 +152,7 @@ export async function renderPOS(root) {
       <div class="cart-panel">
         <div class="cart-header">
           <b>${posMode === "quotation" ? "New Quotation" : "Current Sale"}</b>
+          <button class="btn btn-ghost btn-sm" id="pos-ai-btn" title="AI assistant">✨ AI</button>
           <button class="btn btn-ghost btn-sm" id="pos-drafts-btn">🗂️ Drafts</button>
           <button class="btn btn-ghost btn-sm" id="pos-clear-cart" data-i18n="pos.clear">Clear</button>
         </div>
@@ -375,6 +376,7 @@ export async function renderPOS(root) {
   $("pos-shift-open-btn")?.addEventListener("click", openShiftModal);
   $("pos-shift-close-btn")?.addEventListener("click", closeShiftModal);
   $("pos-drafts-btn")?.addEventListener("click", openHeldDraftsModal);
+  $("pos-ai-btn")?.addEventListener("click", openPosAssistantModal);
 }
 
 function renderProductGrid() {
@@ -1330,6 +1332,134 @@ function closeShiftModal() {
       logAuditAction({ action: "shift_close", entityType: "cash_shift", entityId: data?.shift_id || null, entityName: "Cash shift", newValue: data });
       if (posRoot) renderPOS(posRoot);
     });
+  }});
+}
+
+// ---------------------------------------------------------------------
+// AI ASSISTANT (POS) — reuses the deployed ai-notifications function:
+//   summarize        -> today's-shop digest (sales, drafts, low stock)
+//   smart_priority   -> restock priorities for low-stock products
+//   generate_template-> customer thank-you / receipt message from cart
+// Plan-gated by the ai_assistant feature (server enforces as well).
+// ---------------------------------------------------------------------
+function aiPlanAllowed() {
+  return STATE.isSuperadmin || hasFeature("ai_assistant");
+}
+
+async function invokePosAI(body) {
+  const { error, data } = await supabase.functions.invoke("ai-notifications", { body });
+  if (error) {
+    let upgradeNeeded = false;
+    try { upgradeNeeded = !!(await error.context?.json())?.upgrade; } catch {}
+    throw new Error(upgradeNeeded ? "upgrade" : error.message || String(error));
+  }
+  return data || {};
+}
+
+function aiErrorMessage(e) {
+  if (e.message === "upgrade") return "AI assistant is not included in your plan — upgrade to a plan with AI to use the POS assistant.";
+  if (/not configured|AI_API_KEY/i.test(e.message || "")) return "AI is not configured on the server yet (AI_API_KEY secret) — showing rule-based results where available.";
+  return "AI request failed: " + (e.message || e);
+}
+
+async function posAiContext() {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const [{ data: todaySales }, { count: heldCount }] = await Promise.all([
+    supabase
+      .from("sales")
+      .select("grand_total_base, payment_status, status")
+      .eq("business_id", STATE.business.id)
+      .gte("created_at", startOfDay.toISOString())
+      .neq("status", "voided")
+      .neq("status", "held")
+      .limit(2000),
+    supabase
+      .from("sales")
+      .select("id", { count: "exact", head: true })
+      .eq("business_id", STATE.business.id)
+      .eq("status", "held"),
+  ]);
+  const rows = todaySales || [];
+  const total = rows.reduce((a, s) => a + Number(s.grand_total_base || 0), 0);
+  const credit = rows.filter((s) => s.payment_status === "credit" || s.payment_status === "partial").length;
+  const low = lowStockProducts();
+  return { count: rows.length, total, credit, low, heldCount: heldCount || 0 };
+}
+
+async function openPosAssistantModal() {
+  if (!aiPlanAllowed()) {
+    toast("AI assistant is available on plans with AI (Pro). Upgrade from Billing to use it.", "default", 5000);
+    return;
+  }
+  const ctx = await posAiContext();
+  const lowList = ctx.low.slice(0, 20);
+  const cartSummary = STATE.cart.length
+    ? STATE.cart.map((i) => `${i.qty}x ${i.name}`).join(", ")
+    : "empty cart";
+
+  openModal(`
+    <div class="modal-title-row"><h3>✨ AI Assistant</h3></div>
+    <p class="help-text" style="margin-bottom:10px;">Context: ${ctx.count} sale(s) today (${fmtMoney(ctx.total)}), ${ctx.heldCount} held draft(s), ${ctx.low.length} product(s) at/below reorder level, cart: ${escapeHtml(cartSummary)}.</p>
+    <div class="notif-filters" id="pos-ai-actions" style="margin-bottom:10px;">
+      <button class="chip active" data-ai-act="summary">📊 Summarize today</button>
+      <button class="chip" data-ai-act="restock">📦 Restock priorities</button>
+      <button class="chip" data-ai-act="message">✉️ Customer message</button>
+    </div>
+    <div class="card" id="pos-ai-out" style="margin:0;min-height:110px;white-space:pre-wrap;">Choose an action above.</div>
+    <button class="btn btn-secondary btn-block" data-close-modal style="margin-top:12px;">Close</button>
+  `, { large: true, onMount: () => {
+    const out = () => $("pos-ai-out");
+    const run = async (act) => {
+      const el = out();
+      el.textContent = "Thinking…";
+      try {
+        if (act === "summary") {
+          const notifs = [
+            { type: "sales", title: `${ctx.count} sales today`, body: `Total ${fmtMoney(ctx.total)}; ${ctx.credit} credit/partial` },
+            { type: "drafts", title: `${ctx.heldCount} held drafts`, body: "Carts parked at the till" },
+            ...lowList.map((p) => ({ type: "stock", title: `Low stock: ${p.name}`, body: `${stockFor(p.id)} left (reorder at ${p.reorder_level ?? 0})` })),
+          ];
+          const data = await invokePosAI({ action: "summarize", notifications: notifs, period: "today" });
+          el.textContent = (data.summary || "No summary available.") + `\n\n— ${data.source || "ai"}`;
+        } else if (act === "restock") {
+          if (!lowList.length) { el.textContent = "Nothing is at or below its reorder level right now. 👍"; return; }
+          const data = await invokePosAI({
+            action: "smart_priority",
+            notifications: lowList.map((p) => ({ id: p.id, type: "stock", title: `Low stock: ${p.name}`, body: `${stockFor(p.id)} left, reorder at ${p.reorder_level ?? 0}` })),
+          });
+          const rank = { high: 0, medium: 1, low: 2 };
+          const items = (data.priorities || []).slice().sort((a, b) => (rank[a.priority] ?? 3) - (rank[b.priority] ?? 3));
+          const nameOf = (id) => lowList.find((p) => p.id === id)?.name || id;
+          el.innerHTML = items.length
+            ? items.map((x) => `<div class="summary-row"><span><span class="badge ${x.priority === "high" ? "badge-red" : x.priority === "medium" ? "badge-yellow" : "badge-gray"}">${escapeHtml(x.priority || "low")}</span> ${escapeHtml(nameOf(x.id))}</span><span>${stockFor(x.id)} left</span></div>`).join("")
+              + `<div class="help-text" style="margin-top:6px;">Source: ${escapeHtml(data.source || "ai")}</div>`
+            : "No priorities returned.";
+        } else if (act === "message") {
+          const customer = STATE.customers.find((c) => c.id === STATE.cartCustomerId);
+          const description = `Short SMS thank-you message for a customer after a purchase${customer ? ` (customer: ${customer.name})` : ""}. Items: ${cartSummary}. Total: ${fmtMoney(cartTotals().finalTotal, posSaleCurrency)}. Include a place for the business name.`;
+          const data = await invokePosAI({ action: "generate_template", description, channel: "sms", name: "POS thank-you" });
+          el.innerHTML = `<div style="font-weight:700;margin-bottom:6px;">${escapeHtml(data.subject || "Thank-you message")}</div>
+            <div style="white-space:pre-wrap;margin-bottom:10px;">${escapeHtml(data.body_template || "")}</div>
+            <button class="btn btn-secondary btn-sm" id="pos-ai-copy">📋 Copy message</button>
+            <div class="help-text">Source: ${escapeHtml(data.source || "ai")}</div>`;
+          $("pos-ai-copy")?.addEventListener("click", () => {
+            navigator.clipboard?.writeText(data.body_template || "");
+            toast("Message copied", "success");
+          });
+        }
+      } catch (e) {
+        el.textContent = aiErrorMessage(e);
+        console.warn("POS AI action failed:", e);
+      }
+    };
+    document.querySelectorAll("#pos-ai-actions .chip").forEach((chip) =>
+      chip.addEventListener("click", () => {
+        document.querySelectorAll("#pos-ai-actions .chip").forEach((c) => c.classList.toggle("active", c === chip));
+        run(chip.dataset.aiAct);
+      }),
+    );
+    run("summary");
   }});
 }
 
