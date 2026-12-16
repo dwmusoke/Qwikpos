@@ -464,5 +464,18 @@ ok(
   "Reports KPI cards use .kpi-content wrapper",
 );
 
+// 13. thermalReceiptHtml takes ONE options object ({ sale, business, … }).
+//     A positional call thermalReceiptHtml(sale, opts) silently blanked the
+//     thermal receipt (it crashed on business.logo_url at the POS).
+const thermalBadCalls = [];
+for (const f of jsFiles) {
+  const code = read(f);
+  for (const m of code.matchAll(/(?<!function )thermalReceiptHtml\(/g)) {
+    const after = code.slice(m.index + m[0].length).trimStart();
+    if (after && !after.startsWith("{")) thermalBadCalls.push(f);
+  }
+}
+ok(thermalBadCalls.length === 0, "thermalReceiptHtml called with an options object", thermalBadCalls.join(", "));
+
 console.log(failures.length === 0 ? "\nAll checks passed." : `\n${failures.length} check(s) FAILED.`);
 process.exit(failures.length === 0 ? 0 : 1);

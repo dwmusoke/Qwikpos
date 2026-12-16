@@ -608,7 +608,26 @@ export { submitSaleToSupabase } from "./uganda-pos-view-pos.js";
 export { submitQuotationToSupabase } from "./uganda-pos-view-pos.js";
 export { receiptHtml } from "./uganda-pos-view-pos.js";
 export { printHtml as posPrintHtml } from "./uganda-pos-view-pos.js";
-export { cartTotalsSnapshot } from "./uganda-pos-view-pos.js";
+// Display-friendly totals from a sale payload (works for online + offline
+// sales and DB rows). Lives here (not view-pos) because thermalReceiptHtml
+// below needs it: a re-export creates no local binding, so the previous
+// `export { cartTotalsSnapshot } from …` left it undefined at call time.
+export function cartTotalsSnapshot(sale) {
+  const items = sale.items || sale.sale_items || [];
+  const lines = items.map((it) => ({
+    name: it.product_name,
+    qty: it.quantity,
+    unitPrice: it.unit_price,
+    lineGross: it.line_total,
+  }));
+  return {
+    lines,
+    subtotal: sale.subtotal,
+    discountTotal: sale.discount_total,
+    vatTotal: sale.vat_total,
+    grandTotal: sale.grand_total,
+  };
+}
 
 // ---------------------------------------------------------------------
 // 5. PAGINATION HELPER
@@ -1870,7 +1889,17 @@ export function printThermalReceipt(html, opts = {}) {
 <body>${html}</body>
 </html>`);
   w.document.close();
-  w.onload = () => { w.focus(); w.print(); };
+  // The load event can fire before onload is attached (document.write +
+  // close), which left the print dialog unseen. Fire once from onload or
+  // a short timeout, whichever comes first.
+  let printed = false;
+  const doPrint = () => {
+    if (printed) return;
+    printed = true;
+    try { w.focus(); w.print(); } catch (e) { console.error("Thermal print failed:", e); }
+  };
+  w.onload = doPrint;
+  setTimeout(doPrint, 400);
 }
 
 // ---------------------------------------------------------------------

@@ -21,6 +21,7 @@ import { getReceiptShareLink, buildEscPosReceipt, sendEscPos,
   refreshProducts,
   effectiveUnitPriceBase,
   refreshOpenShift,
+  cartTotalsSnapshot,
   toBase,
   buildEfrisPayload,
   queueOfflineSale,
@@ -2123,7 +2124,17 @@ export function printableModal(sale, opts = {}) {
               toast("Direct print failed (" + e.message + ") — falling back to browser print", "error", 5000);
             }
           }
-          printThermalReceipt(thermalReceiptHtml(sale, { ...opts, width: thermalWidth }), { width: thermalWidth, title: docLabel });
+          printThermalReceipt(
+            thermalReceiptHtml({
+              sale,
+              business: STATE.business,
+              docLabel,
+              footNote,
+              currencyCode: sale.currency_code || posSaleCurrency,
+              width: thermalWidth,
+            }),
+            { width: thermalWidth, title: docLabel },
+          );
         });
         $("receipt-share-btn")?.addEventListener("click", async () => {
           try {
@@ -2338,20 +2349,6 @@ export function printHtml(innerHtml, title = "Document") {
   w.print();
 }
 
-export function cartTotalsSnapshot(sale) {
-  // Rebuild a display-friendly snapshot from the sale payload (works for both online + offline sales)
-  const items = sale.items || sale.sale_items || [];
-  const lines = items.map((it) => ({
-    name: it.product_name,
-    qty: it.quantity,
-    unitPrice: it.unit_price,
-    lineGross: it.line_total,
-  }));
-  return {
-    lines,
-    subtotal: sale.subtotal,
-    discountTotal: sale.discount_total,
-    vatTotal: sale.vat_total,
-    grandTotal: sale.grand_total,
-  };
-}
+// Implemented in core (thermalReceiptHtml needs a real local binding);
+// re-exported here for existing importers.
+export { cartTotalsSnapshot };
