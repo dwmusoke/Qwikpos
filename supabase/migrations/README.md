@@ -89,4 +89,5 @@ same result, nothing tracks what has been applied.
 | *(new)* payment account statement + service staff report RPCs | `20260102190000_v30_account_statement_staff_report.sql` |
 | *(new)* end-of-day digest + customer payment reminder settings/log | `20260102200000_v31_payment_reminders.sql` |
 | *(new)* reminder scale indexes, outstanding-totals RPC, one-call cron scheduling | `20260102210000_v32_reminder_scale_autoschedule.sql` |
+| *(new)* order line items + stock-aware save/edit/delete order RPCs | `20260102220000_v33_orders_items_stock.sql` |
 | `uganda-pos-seed.sql` | `../seed.sql` |
