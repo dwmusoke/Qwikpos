@@ -750,6 +750,10 @@ function renderCart() {
               ).join("")}
             </select>
           </div>
+          <div class="cart-price-group">
+            <label>Price</label>
+            <input type="number" min="0" step="0.01" data-action="price" class="cart-disc-input" value="${Math.round(Number(l.unitPrice) * 100) / 100}" title="Unit price (blank = list price)" />
+          </div>
           <div class="cart-disc-group">
             <label>Disc</label>
             <input type="number" min="0" step="0.01" data-action="disc" class="cart-disc-input" value="${(l.lineDiscount || 0) > 0 ? l.lineDiscount : ""}" placeholder="0" />
@@ -814,6 +818,43 @@ function renderCart() {
       if (discInput) {
         discInput.addEventListener("input", () => {
           item.discount = parseFloat(discInput.value) || 0;
+          renderCart();
+        });
+      }
+      // Per-line unit price override (change = blur/Enter, so typing
+      // doesn't re-render mid-keystroke). Blank resets to list price.
+      const priceInput = row.querySelector('[data-action="price"]');
+      if (priceInput) {
+        priceInput.addEventListener("change", () => {
+          const raw = priceInput.value.trim();
+          const product = STATE.products.find((p) => p.id === item.productId);
+          const customer = STATE.customers.find((c) => c.id === STATE.cartCustomerId) || null;
+          const oldBase = Number(item.unitPriceBase);
+          if (!raw) {
+            item.unitPriceBase = product ? effectiveUnitPriceBase(product, customer) : oldBase;
+            toast("Price reset to list price", "default", 2000);
+            renderCart();
+            return;
+          }
+          const newPrice = parseFloat(raw);
+          if (isNaN(newPrice) || newPrice < 0) {
+            toast("Enter a valid price", "error");
+            renderCart();
+            return;
+          }
+          item.unitPriceBase = toBase(newPrice, posSaleCurrency);
+          const cost = Number(product?.cost_price || 0);
+          if (cost > 0 && item.unitPriceBase < cost) {
+            toast(`Note: price is below cost (${fmtMoney(cost)})`, "default", 3500);
+          }
+          logAuditAction({
+            action: "price_override",
+            entityType: "cart_line",
+            entityId: item.productId,
+            entityName: item.name,
+            oldValue: { unit_price_base: oldBase },
+            newValue: { unit_price: newPrice, currency: posSaleCurrency, unit_price_base: item.unitPriceBase },
+          });
           renderCart();
         });
       }
