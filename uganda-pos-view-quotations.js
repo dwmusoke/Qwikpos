@@ -10,6 +10,7 @@
 // =====================================================================
 import { makePaginationState, paginationHtml, wirePagination,
   supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, uid, fmtMoneyRaw, fmtMoney,
+  moneyStep,
 } from './uganda-pos-core.js';
 import { submitSaleToSupabase, printableModal } from './uganda-pos-view-pos.js';
 
@@ -191,7 +192,7 @@ async function openConvertModal(quotationSummary) {
       </div>
       <div class="field" style="margin-bottom:0;">
         <label>Amount (${currency})</label>
-        <input type="number" step="0.01" data-field="amount" value="${r.amount}" />
+        <input type="number" step="${moneyStep()}" data-field="amount" value="${r.amount}" />
       </div>
     </div>
   `).join('');

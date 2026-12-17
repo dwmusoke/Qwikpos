@@ -1,7 +1,8 @@
 // =====================================================================
 // QWICKPOS — SETTINGS VIEW
 // =====================================================================
-import { supabase, STATE, $, qsa, escapeHtml, toast, hasRole, applyTheme, openModal, closeModal, bizFlags, applyBusinessModelNav, refreshRolePermissions } from './uganda-pos-core.js';
+import { supabase, STATE, $, qsa, escapeHtml, toast, hasRole, applyTheme, openModal, closeModal, bizFlags, applyBusinessModelNav, refreshRolePermissions, moneyStep,
+} from './uganda-pos-core.js';
 import { BUSINESS_TYPES, seedDefaultsForType } from './uganda-pos-view-onboarding.js';
 
 export async function renderSettings(root) {
@@ -161,7 +162,7 @@ export async function renderSettings(root) {
             <option value="whatsapp" ${STATE.business.payment_reminders_channel === 'whatsapp' ? 'selected' : ''}>WhatsApp</option>
           </select>
         </div>
-        <div class="field"><label>Minimum Balance</label><input id="rem-min" type="number" min="0" step="0.01" value="${STATE.business.payment_reminders_min_balance ?? 1000}" /></div>
+        <div class="field"><label>Minimum Balance</label><input id="rem-min" type="number" min="0" step="${moneyStep()}" value="${STATE.business.payment_reminders_min_balance ?? 1000}" /></div>
         <div class="field"><label>Days Overdue Before Reminding</label><input id="rem-days" type="number" min="0" step="1" value="${STATE.business.payment_reminders_days_overdue ?? 0}" /></div>
         <div class="field"><label>Cooldown (days)</label><input id="rem-cooldown" type="number" min="0" step="1" value="${STATE.business.payment_reminders_cooldown_days ?? 7}" /></div>
       </div>

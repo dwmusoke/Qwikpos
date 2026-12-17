@@ -19,6 +19,7 @@ import { makePaginationState, paginationHtml, wirePagination,
   bizFlags,
   createNotification,
   resizeImage,
+  moneyStep,
 } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
@@ -267,11 +268,11 @@ function openProductModal(productId) {
       <div class="field"><label>Unit</label><input id="pf-unit" value="${escapeHtml(p.unit || "pc")}" /></div>
     </div>
     <div class="field-row">
-      <div class="field"><label>Cost Price (${STATE.business.base_currency})</label><input type="number" step="0.01" id="pf-cost" value="${p.cost_price ?? 0}" /></div>
-      <div class="field"><label>Selling Price (${STATE.business.base_currency}) *</label><input type="number" step="0.01" id="pf-price" value="${p.selling_price ?? 0}" /></div>
+      <div class="field"><label>Cost Price (${STATE.business.base_currency})</label><input type="number" step="${moneyStep()}" id="pf-cost" value="${p.cost_price ?? 0}" /></div>
+      <div class="field"><label>Selling Price (${STATE.business.base_currency}) *</label><input type="number" step="${moneyStep()}" id="pf-price" value="${p.selling_price ?? 0}" /></div>
     </div>
     <div class="field-row">
-      <div class="field"><label>Wholesale Price</label><input type="number" step="0.01" id="pf-wholesale" value="${p.wholesale_price ?? ""}" /></div>
+      <div class="field"><label>Wholesale Price</label><input type="number" step="${moneyStep()}" id="pf-wholesale" value="${p.wholesale_price ?? ""}" /></div>
       <div class="field"><label>Reorder Level</label><input type="number" step="1" id="pf-reorder" value="${p.reorder_level ?? 5}" /></div>
     </div>
     <div class="field-row">
@@ -462,7 +463,7 @@ function openStockModal(productId) {
         <option value="return">Customer Return (add back)</option>
       </select>
     </div>
-    <div class="field"><label>Quantity</label><input type="number" step="0.01" id="sm-qty" value="0" /></div>
+    <div class="field"><label>Quantity</label><input type="number" step="${moneyStep()}" id="sm-qty" value="0" /></div>
     <div class="field"><label>Batch Number (optional)</label>
       <div style="display:flex;gap:8px">
         <select id="sm-batch" style="flex:1"><option value="">— No batch —</option></select>
@@ -741,9 +742,9 @@ function openBatchModal(batchId) {
     <div class="field"><label>Batch Number *</label><input id="bm-batch" placeholder="e.g. BN-2026-001" /></div>
     <div class="field-row">
       <div class="field"><label>Expiry Date</label><input type="date" id="bm-expiry" /></div>
-      <div class="field"><label>Cost Price</label><input type="number" step="0.01" id="bm-cost" value="0" /></div>
+      <div class="field"><label>Cost Price</label><input type="number" step="${moneyStep()}" id="bm-cost" value="0" /></div>
     </div>
-    <div class="field"><label>Quantity</label><input type="number" step="0.01" id="bm-qty" value="0" /></div>
+    <div class="field"><label>Quantity</label><input type="number" step="${moneyStep()}" id="bm-qty" value="0" /></div>
     <div class="field"><label>Notes</label><input id="bm-notes" placeholder="Optional notes" /></div>
     <div class="flex gap" style="margin-top:14px;">
       <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
@@ -1263,7 +1264,7 @@ function openTransferModal() {
         <select id="tf-to">${STATE.branches.map((b) => `<option value="${b.id}" ${b.id !== STATE.branch?.id || STATE.branches[0]?.id ? "selected" : ""}>${escapeHtml(b.name)}</option>`).join("")}</select>
       </div>
     </div>
-    <div class="field"><label>Quantity to Transfer</label><input type="number" step="0.01" id="tf-qty" min="1" value="1" /></div>
+    <div class="field"><label>Quantity to Transfer</label><input type="number" step="${moneyStep()}" id="tf-qty" min="1" value="1" /></div>
     <div class="field"><label>Notes</label><input id="tf-notes" placeholder="e.g. Restock from warehouse" /></div>
     <div class="flex gap" style="margin-top:14px;">
       <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
@@ -1385,7 +1386,7 @@ function renderStockCountTab(el) {
         <td><b>${escapeHtml(p.name)}</b></td>
         <td>${escapeHtml(p.sku || "—")}</td>
         <td>${sys}</td>
-        <td><input type="number" step="0.01" data-count="${p.id}" value="${sys}" style="width:80px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></td>
+        <td><input type="number" step="${moneyStep()}" data-count="${p.id}" value="${sys}" style="width:80px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></td>
         <td class="variance-cell" data-var="${p.id}">0</td>
       </tr>
     `;
@@ -1842,8 +1843,8 @@ function openPOModal() {
                 <option value="">Product…</option>
                 ${STATE.products.map((p) => `<option value="${p.id}" ${it.productId === p.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
               </select></div>
-              <div class="field"><input type="number" step="0.01" data-po-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
-              <div class="field"><input type="number" step="0.01" data-po-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
+              <div class="field"><input type="number" step="${moneyStep()}" data-po-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
+              <div class="field"><input type="number" step="${moneyStep()}" data-po-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
               <button class="btn btn-sm btn-danger" data-po-remove="${idx}">&times;</button>
             </div>
           `,
@@ -2331,7 +2332,7 @@ function openBOMModal() {
     <div class="field"><label>Finished Product *</label>
       <select id="bom-finished"><option value="">Select product…</option>${STATE.products.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}</select>
     </div>
-    <div class="field"><label>Yield Quantity</label><input type="number" step="0.01" id="bom-yield" value="1" min="0.01" /><p class="help-text">How many units of the finished product one build produces</p></div>
+    <div class="field"><label>Yield Quantity</label><input type="number" step="${moneyStep()}" id="bom-yield" value="1" min="0.01" /><p class="help-text">How many units of the finished product one build produces</p></div>
     <div style="margin:14px 0;font-weight:700">Components (ingredients)</div>
     <div id="bom-components"></div>
     <button class="btn btn-sm btn-secondary" id="bom-add-comp">+ Add Component</button>
@@ -2353,7 +2354,7 @@ function openBOMModal() {
               <option value="">Component…</option>
               ${STATE.products.map((p) => `<option value="${p.id}" ${c.productId === p.id ? "selected" : ""}>${escapeHtml(p.name)} (stock: ${stockFor(p.id)})</option>`).join("")}
             </select></div>
-            <div class="field"><input type="number" step="0.01" data-comp-qty="${i}" placeholder="Qty needed" value="${c.qty || 1}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
+            <div class="field"><input type="number" step="${moneyStep()}" data-comp-qty="${i}" placeholder="Qty needed" value="${c.qty || 1}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
             <button class="btn btn-sm btn-danger" data-comp-remove="${i}">&times;</button>
           </div>
         `,

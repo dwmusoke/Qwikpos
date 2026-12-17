@@ -15,6 +15,7 @@ import {
   closeModal,
   stockFor,
   refreshSalesAgents,
+  moneyStep,
 } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
@@ -1424,7 +1425,7 @@ async function renderAgentsReport(output, range) {
         <div class="field"><label>Phone</label><input id="ag-phone" value="${escapeHtml(a?.phone || "")}" /></div>
         <div class="field"><label>Code</label><input id="ag-code" value="${escapeHtml(a?.code || "")}" placeholder="e.g. AG-01" /></div>
       </div>
-      <div class="field"><label>Commission % of sale total</label><input id="ag-rate" type="number" step="0.01" min="0" value="${a?.commission_pct ?? 0}" /></div>
+      <div class="field"><label>Commission % of sale total</label><input id="ag-rate" type="number" step="${moneyStep()}" min="0" value="${a?.commission_pct ?? 0}" /></div>
       <div class="flex gap" style="margin-top:14px;">
         <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
         <button class="btn btn-primary btn-block" id="ag-save">${editing ? "Save Changes" : "Add Agent"}</button>

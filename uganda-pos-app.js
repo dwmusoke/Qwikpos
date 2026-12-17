@@ -36,6 +36,7 @@ import {
   bizFlags,
   bizAllowsRoute,
   applyBusinessModelNav,
+  installInputUX,
 } from "./uganda-pos-core.js";
 // View modules are lazy-loaded per route (see ROUTES below) — importing
 // all 30+ views up-front made every device (incl. low-end Android)
@@ -818,6 +819,7 @@ async function boot() {
   $("app-shell").classList.remove("hidden");
   try { applyTheme(); } catch (e) { console.error("applyTheme:", e); }
   try {
+    installInputUX();
     wireShell();
   } catch (e) {
     console.error("wireShell failed:", e);

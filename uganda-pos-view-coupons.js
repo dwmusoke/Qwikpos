@@ -1,4 +1,5 @@
-import { supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, fmtMoney, fmtDate } from "./uganda-pos-core.js";
+import { supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, fmtMoney, fmtDate, moneyStep,
+} from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
 let activeTab = "coupons";
@@ -151,10 +152,10 @@ function openCouponModal(isGiftCard = false) {
           <div class="field"><label>Recipient Name</label><input id="cm-recipient" placeholder="John Doe" /></div>
           <div class="field"><label>Recipient Email</label><input id="cm-email" type="email" placeholder="john@example.com" /></div>
         </div>
-        <div class="field"><label>Initial Amount (base currency)</label><input id="cm-amount" type="number" step="0.01" required placeholder="50000" /></div>
+        <div class="field"><label>Initial Amount (base currency)</label><input id="cm-amount" type="number" step="${moneyStep()}" required placeholder="50000" /></div>
       ` : `
         ${typeOptions}
-        <div class="field"><label>Discount Value</label><input id="cm-value" type="number" step="0.01" required placeholder="10" /></div>
+        <div class="field"><label>Discount Value</label><input id="cm-value" type="number" step="${moneyStep()}" required placeholder="10" /></div>
         <div class="field"><label>Description (optional)</label><input id="cm-desc" placeholder="10% off summer sale" /></div>
         <div class="field-row">
           <div class="field"><label>Max Uses (0 = unlimited)</label><input id="cm-maxuses" type="number" value="0" /></div>

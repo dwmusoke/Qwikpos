@@ -20,6 +20,7 @@ import { makePaginationState, paginationHtml, wirePagination,
   printHtml,
   emptyStateHtml,
   tinValidationError,
+  moneyStep,
 } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
@@ -43,7 +44,7 @@ export async function renderCustomers(root) {
       <div class="field-row" style="align-items:end;">
         <div class="field"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="loy-enabled" ${STATE.business.loyalty_enabled ? "checked" : ""} style="width:auto;" /> Enabled</label></div>
         <div class="field"><label>Earn 1 pt per (base ccy)</label><input id="loy-earn" type="number" min="1" step="1" value="${STATE.business.loyalty_earn_per_unit || 1000}" /></div>
-        <div class="field"><label>1 pt worth (base ccy)</label><input id="loy-redeem" type="number" min="0" step="0.01" value="${STATE.business.loyalty_redeem_value || 10}" /></div>
+        <div class="field"><label>1 pt worth (base ccy)</label><input id="loy-redeem" type="number" min="0" step="${moneyStep()}" value="${STATE.business.loyalty_redeem_value || 10}" /></div>
         <button class="btn btn-secondary" id="loy-save">Save</button>
       </div>
       <p class="help-text">Points are earned on the amount paid (excluding redemptions) and printed on receipts.</p>
@@ -152,7 +153,7 @@ async function openGroupsModal() {
     <p class="help-text" style="margin-bottom:10px;">Groups segment customers (wholesale, retail, VIP…). A group can carry a price group, which reprices that customer's sales at the till. Manage price groups under Products → Price Groups.</p>
     <div class="field-row" style="align-items:end;">
       <div class="field" style="flex:2;"><label>Group Name</label><input id="cg-name" placeholder="e.g. Wholesale" /></div>
-      <div class="field"><label>Discount %</label><input id="cg-discount" type="number" step="0.01" min="0" value="0" /></div>
+      <div class="field"><label>Discount %</label><input id="cg-discount" type="number" step="${moneyStep()}" min="0" value="0" /></div>
       <div class="field"><label>Price Group</label><select id="cg-price-group"><option value="">— None —</option>${(priceGroups || []).map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}</select></div>
       <button class="btn btn-primary" id="cg-save">Add Group</button>
     </div>
@@ -239,7 +240,7 @@ function openCustomerModal(customerId) {
     </div>
     <div class="field-row">
       <div class="field"><label>TIN (for EFRIS B2B invoices)</label><input id="cf-tin" value="${escapeHtml(c.tin || "")}" /></div>
-      <div class="field"><label>Credit Limit (UGX)</label><input type="number" step="0.01" id="cf-credit" value="${c.credit_limit ?? 0}" /></div>
+      <div class="field"><label>Credit Limit (UGX)</label><input type="number" step="${moneyStep()}" id="cf-credit" value="${c.credit_limit ?? 0}" /></div>
     </div>
     <div class="field"><label>Address</label><input id="cf-address" value="${escapeHtml(c.address || "")}" /></div>
     <div class="field"><label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="cf-rem-optout" ${c.reminder_opt_out ? "checked" : ""} style="width:auto;" /> Do not send payment reminders to this customer</label></div>

@@ -226,6 +226,41 @@ export function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+// Step for money number inputs: whole shillings for zero-decimal
+// currencies (UGX), cents otherwise. Used in templates as
+// step="${moneyStep()}" (or moneyStep(saleCurrency) at the POS).
+export function moneyStep(code = STATE.business?.base_currency || STATE.displayCurrency) {
+  return Number(currencyMeta(code).decimal_places || 0) > 0 ? "0.01" : "1";
+}
+
+// One-time input UX: focusing a number input selects its content, so
+// typing replaces the figure instead of fighting the spinner/decimals.
+// Number inputs don't support selection APIs, so the field is swapped to
+// text (same value) while focused and restored to number on blur.
+let _inputUxBound = false;
+export function installInputUX() {
+  if (_inputUxBound || typeof document === "undefined") return;
+  _inputUxBound = true;
+  document.addEventListener("focusin", (e) => {
+    const el = e.target;
+    if (!el || el.tagName !== "INPUT" || el.type !== "number" || el.disabled || el.readOnly) return;
+    try {
+      el.type = "text";
+      el.inputMode = "decimal";
+      el.dataset.wasNumber = "1";
+      requestAnimationFrame(() => {
+        try { el.select(); } catch { /* not selectable */ }
+      });
+    } catch { /* ignore */ }
+  });
+  document.addEventListener("focusout", (e) => {
+    const el = e.target;
+    if (!el || el.tagName !== "INPUT" || el.dataset.wasNumber !== "1") return;
+    delete el.dataset.wasNumber;
+    el.type = "number";
+  });
+}
+
 export function currencyMeta(code) {
   return (
     STATE.currencies.find((c) => c.code === code) || {
@@ -782,12 +817,12 @@ export async function loadBootstrapData() {
   STATE.branch =
     branches?.find((b) => b.id === appUser.branch_id) || branches?.[0] || null;
   const DEFAULT_CURRENCIES = [
-    { code: "UGX", name: "Ugandan Shilling", symbol: "USh", is_base: false, is_active: true },
-    { code: "KES", name: "Kenyan Shilling", symbol: "KSh", is_base: false, is_active: true },
-    { code: "TZS", name: "Tanzanian Shilling", symbol: "TSh", is_base: false, is_active: true },
-    { code: "USD", name: "US Dollar", symbol: "$", is_base: false, is_active: true },
-    { code: "EUR", name: "Euro", symbol: "€", is_base: false, is_active: true },
-    { code: "GBP", name: "British Pound", symbol: "£", is_base: false, is_active: true },
+    { code: "UGX", name: "Ugandan Shilling", symbol: "USh", decimal_places: 0, is_base: false, is_active: true },
+    { code: "KES", name: "Kenyan Shilling", symbol: "KSh", decimal_places: 2, is_base: false, is_active: true },
+    { code: "TZS", name: "Tanzanian Shilling", symbol: "TSh", decimal_places: 2, is_base: false, is_active: true },
+    { code: "USD", name: "US Dollar", symbol: "$", decimal_places: 2, is_base: false, is_active: true },
+    { code: "EUR", name: "Euro", symbol: "€", decimal_places: 2, is_base: false, is_active: true },
+    { code: "GBP", name: "British Pound", symbol: "£", decimal_places: 2, is_base: false, is_active: true },
   ];
   STATE.currencies = (currencies && currencies.length > 0) ? currencies : DEFAULT_CURRENCIES;
   STATE.categories = categories || [];

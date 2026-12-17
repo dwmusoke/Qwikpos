@@ -13,6 +13,7 @@ import {
   makePaginationState, paginationHtml, wirePagination,
   printHtml, printThermalReceipt, thermalReceiptHtml, receiptHtml,
   buildEfrisPayload, getReceiptShareLink,
+  moneyStep,
 } from "./uganda-pos-core.js";
 
 let invFilter = "all"; // all | unpaid | paid
@@ -190,7 +191,7 @@ function wireItemsEditor(idPrefix) {
       <div class="field" style="flex:2;"><label>Product</label>
         <select class="it-product">${STATE.products.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}</select></div>
       <div class="field"><label>Qty</label><input class="it-qty" type="number" min="1" step="1" value="1" /></div>
-      <div class="field"><label>Unit price</label><input class="it-price" type="number" min="0" step="0.01" /></div>
+      <div class="field"><label>Unit price</label><input class="it-price" type="number" min="0" step="${moneyStep()}" /></div>
       <button class="btn btn-ghost btn-sm" type="button" data-remove-row>✕</button>`;
     rowsEl.appendChild(row);
     const sel = row.querySelector(".it-product");
@@ -244,7 +245,7 @@ function openInvoiceModal() {
       <div class="field"><label>Items</label>${itemsEditorHtml("inv")}</div>
       <div class="field-row" style="margin-top:10px;">
         <div class="field"><label><input type="checkbox" id="inv-paid-now" /> Record payment now</label></div>
-        <div class="field"><label>Amount</label><input id="inv-paid-amount" type="number" min="0" step="0.01" placeholder="Full total" /></div>
+        <div class="field"><label>Amount</label><input id="inv-paid-amount" type="number" min="0" step="${moneyStep()}" placeholder="Full total" /></div>
         <div class="field"><label>Method</label>
           <select id="inv-paid-method">
             <option value="cash">Cash</option><option value="mobile_money">Mobile Money</option>
@@ -386,7 +387,7 @@ function openPaymentModal(saleId) {
     <form id="inv-pay-form">
       <p class="help-text">Balance due: <b>${fmtMoney(balance)}</b></p>
       <div class="field-row">
-        <div class="field"><label>Amount</label><input id="inv-pay-amount" type="number" min="0" step="0.01" value="${balance}" required /></div>
+        <div class="field"><label>Amount</label><input id="inv-pay-amount" type="number" min="0" step="${moneyStep()}" value="${balance}" required /></div>
         <div class="field"><label>Method</label>
           <select id="inv-pay-method">
             <option value="cash">Cash</option><option value="mobile_money">Mobile Money</option>

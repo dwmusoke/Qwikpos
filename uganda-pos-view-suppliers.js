@@ -18,6 +18,7 @@ import { makePaginationState, paginationHtml, wirePagination,
   wireRowMenus,
   fmtDate, stockFor,
   emptyStateHtml,
+  moneyStep,
 } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
@@ -236,7 +237,7 @@ function openPaymentModal(supplierId) {
     <div class="modal-title-row"><h3>Record Payment — ${escapeHtml(s.name)}</h3></div>
     <p class="help-text">Current balance owed: <b>${fmtMoney(s.balance || 0)}</b></p>
     <div class="field-row">
-      <div class="field"><label>Amount (${STATE.business.base_currency})</label><input type="number" step="0.01" id="pf-amount" /></div>
+      <div class="field"><label>Amount (${STATE.business.base_currency})</label><input type="number" step="${moneyStep()}" id="pf-amount" /></div>
       <div class="field"><label>Method</label>
         <select id="pf-method"><option value="cash">Cash</option><option value="mobile_money">Mobile Money</option><option value="bank">Bank Transfer</option></select>
       </div>
@@ -520,8 +521,8 @@ function openPOModal() {
               <option value="">Product…</option>
               ${STATE.products.map((p) => `<option value="${p.id}" ${it.productId === p.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
             </select></div>
-            <div class="field"><input type="number" step="0.01" data-po-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
-            <div class="field"><input type="number" step="0.01" data-po-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
+            <div class="field"><input type="number" step="${moneyStep()}" data-po-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
+            <div class="field"><input type="number" step="${moneyStep()}" data-po-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" /></div>
             <button class="btn btn-sm btn-danger" data-po-remove="${idx}">&times;</button>
           </div>
         `,

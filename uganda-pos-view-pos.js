@@ -32,6 +32,7 @@ import { getReceiptShareLink, buildEscPosReceipt, sendEscPos,
   tinValidationError,
   printThermalReceipt,
   thermalReceiptHtml,
+  moneyStep,
 } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 import { getReceiptTemplate } from "./uganda-pos-view-templates.js";
@@ -231,7 +232,7 @@ export async function renderPOS(root) {
               </div>
               <div class="field" style="margin-bottom:0;">
                 <label>Delivery Fee (${posSaleCurrency})</label>
-                <input type="number" min="0" step="0.01" id="pos-delivery-cost" value="${posDeliveryCost || ""}" placeholder="0.00" />
+                <input type="number" min="0" step="${moneyStep(posSaleCurrency)}" id="pos-delivery-cost" value="${posDeliveryCost || ""}" placeholder="0.00" />
               </div>
             </div>
 
@@ -531,7 +532,7 @@ async function openAddCustomerModal() {
     </div>
     <div class="field-row">
       <div class="field"><label>TIN (for EFRIS B2B)</label><input id="ac-tin" placeholder="TIN number" /></div>
-      <div class="field"><label>Credit Limit (${posSaleCurrency})</label><input type="number" step="0.01" id="ac-credit" value="0" /></div>
+      <div class="field"><label>Credit Limit (${posSaleCurrency})</label><input type="number" step="${moneyStep(posSaleCurrency)}" id="ac-credit" value="0" /></div>
     </div>
     <div class="field"><label>Address</label><input id="ac-address" placeholder="Street, area, city" /></div>
     <div class="field"><label>Notes</label><input id="ac-notes" placeholder="Any notes about this customer" /></div>
@@ -752,11 +753,11 @@ function renderCart() {
           </div>
           <div class="cart-price-group">
             <label>Price</label>
-            <input type="number" min="0" step="0.01" data-action="price" class="cart-disc-input" value="${Math.round(Number(l.unitPrice) * 100) / 100}" title="Unit price (blank = list price)" />
+            <input type="number" min="0" step="${moneyStep(posSaleCurrency)}" data-action="price" class="cart-disc-input" value="${Math.round(Number(l.unitPrice) * 100) / 100}" title="Unit price (blank = list price)" />
           </div>
           <div class="cart-disc-group">
             <label>Disc</label>
-            <input type="number" min="0" step="0.01" data-action="disc" class="cart-disc-input" value="${(l.lineDiscount || 0) > 0 ? l.lineDiscount : ""}" placeholder="0" />
+            <input type="number" min="0" step="${moneyStep(posSaleCurrency)}" data-action="disc" class="cart-disc-input" value="${(l.lineDiscount || 0) > 0 ? l.lineDiscount : ""}" placeholder="0" />
           </div>
           <div class="cart-line-total">
             <label>Total</label>
@@ -869,7 +870,7 @@ function renderCart() {
   summaryEl.innerHTML = `
     <div class="field" style="margin-bottom:8px;">
       <label>Extra Discount (${posSaleCurrency})</label>
-      <input type="number" min="0" step="0.01" id="pos-discount-input" value="${posDiscountInput || ""}" placeholder="0.00" />
+      <input type="number" min="0" step="${moneyStep(posSaleCurrency)}" id="pos-discount-input" value="${posDiscountInput || ""}" placeholder="0.00" />
     </div>
     ${
       isQuote
@@ -984,7 +985,7 @@ function openCheckoutModal() {
       </div>
       <div class="field" style="margin-bottom:0;">
         <label>Amount (${posSaleCurrency})</label>
-        <input type="number" step="0.01" data-field="amount" value="${r.amount}" />
+        <input type="number" step="${moneyStep(posSaleCurrency)}" data-field="amount" value="${r.amount}" />
       </div>
     </div>
   `,
@@ -1326,7 +1327,7 @@ async function openHeldDraftsModal() {
 function openShiftModal() {
   openModal(`
     <div class="modal-title-row"><h3>🔐 Open Cash Shift</h3></div>
-    <div class="field"><label>Opening Float (cash in drawer)</label><input id="shift-opening" type="number" min="0" step="0.01" value="0" /></div>
+    <div class="field"><label>Opening Float (cash in drawer)</label><input id="shift-opening" type="number" min="0" step="${moneyStep(posSaleCurrency)}" value="0" /></div>
     <p class="help-text">Cash sales on this shift are tracked against your opening float. Close the shift at the end of the day and count the drawer.</p>
     <div class="flex gap" style="margin-top:14px;">
       <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
@@ -1352,7 +1353,7 @@ function closeShiftModal() {
   openModal(`
     <div class="modal-title-row"><h3>🔐 Close Cash Shift</h3></div>
     <div class="field"><label>Opening Float</label><input value="${fmtMoney(STATE.openShift.opening_float || 0)}" disabled /></div>
-    <div class="field"><label>Counted Cash in Drawer *</label><input id="shift-counted" type="number" min="0" step="0.01" placeholder="0.00" /></div>
+    <div class="field"><label>Counted Cash in Drawer *</label><input id="shift-counted" type="number" min="0" step="${moneyStep(posSaleCurrency)}" placeholder="0.00" /></div>
     <div class="field"><label>Notes</label><textarea id="shift-notes" rows="2" placeholder="Variance explanation (optional)"></textarea></div>
     <div class="flex gap" style="margin-top:14px;">
       <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>

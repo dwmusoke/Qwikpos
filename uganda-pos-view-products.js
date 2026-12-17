@@ -7,6 +7,7 @@ import {
   fmtMoney, refreshProducts, refreshVariantTypes, refreshPriceGroups, stockFor, sanitizeCsvValue,
   makePaginationState, paginationHtml, wirePagination,
   emptyStateHtml, resizeImage,
+  moneyStep,
 } from './uganda-pos-core.js';
 import { logAuditAction } from './uganda-pos-view-audit.js';
 
@@ -162,9 +163,9 @@ async function openProductModal(productId) {
     </div>
     <div id="pf-unit-custom-wrap" class="field" style="display:none;"><label>Custom Unit</label><input id="pf-unit-custom" value="${escapeHtml(p.unit || 'pc')}" placeholder="e.g. box, kg, m" /></div>
     <div class="field-row">
-      <div class="field"><label>Cost Price</label><input type="number" step="0.01" id="pf-cost" value="${p.cost_price ?? ''}" /></div>
-      <div class="field"><label>Selling Price *</label><input type="number" step="0.01" id="pf-price" value="${p.selling_price ?? ''}" /></div>
-      <div class="field"><label>Wholesale Price</label><input type="number" step="0.01" id="pf-wholesale" value="${p.wholesale_price ?? ''}" /></div>
+      <div class="field"><label>Cost Price</label><input type="number" step="${moneyStep()}" id="pf-cost" value="${p.cost_price ?? ''}" /></div>
+      <div class="field"><label>Selling Price *</label><input type="number" step="${moneyStep()}" id="pf-price" value="${p.selling_price ?? ''}" /></div>
+      <div class="field"><label>Wholesale Price</label><input type="number" step="${moneyStep()}" id="pf-wholesale" value="${p.wholesale_price ?? ''}" /></div>
     </div>
     <div class="field-row">
       <div class="field"><label>Reorder Level</label><input type="number" step="1" id="pf-reorder" value="${p.reorder_level ?? 5}" /></div>
@@ -465,7 +466,7 @@ async function renderTaxTab(body) {
       <div class="card">
         <div class="card-title">Add Tax Category</div>
         <div class="field"><label>Code</label><input id="tax-code" placeholder="e.g. REDUCED" style="text-transform:uppercase;" /></div>
-        <div class="field"><label>Rate (%)</label><input type="number" step="0.01" id="tax-rate" value="0" /></div>
+        <div class="field"><label>Rate (%)</label><input type="number" step="${moneyStep()}" id="tax-rate" value="0" /></div>
         <div class="field"><label>Description</label><input id="tax-desc" placeholder="e.g. Reduced rate" /></div>
         <button class="btn btn-primary" id="add-tax-btn">+ Add Tax Category</button>
       </div>
@@ -486,7 +487,7 @@ async function renderTaxTab(body) {
     const t = taxList.find((x) => x.code === btn.dataset.editTax);
     openModal(`
       <div class="modal-title-row"><h3>Edit Tax — ${escapeHtml(t.code)}</h3></div>
-      <div class="field"><label>Rate (%)</label><input type="number" step="0.01" id="etax-rate" value="${t.rate}" /></div>
+      <div class="field"><label>Rate (%)</label><input type="number" step="${moneyStep()}" id="etax-rate" value="${t.rate}" /></div>
       <div class="field"><label>Description</label><input id="etax-desc" value="${escapeHtml(t.description || '')}" /></div>
       <div class="flex gap" style="margin-top:14px;">
         <button class="btn btn-secondary btn-block" data-close-modal>Cancel</button>
@@ -709,8 +710,8 @@ async function openVariantModal(variantId) {
       <div class="field"><label>Barcode</label><input id="vf-barcode" value="${escapeHtml(v.barcode || '')}" /></div>
     </div>
     <div class="field-row">
-      <div class="field"><label>Cost Price</label><input type="number" step="0.01" id="vf-cost" value="${v.cost_price ?? ''}" /></div>
-      <div class="field"><label>Selling Price</label><input type="number" step="0.01" id="vf-price" value="${v.selling_price ?? ''}" /></div>
+      <div class="field"><label>Cost Price</label><input type="number" step="${moneyStep()}" id="vf-cost" value="${v.cost_price ?? ''}" /></div>
+      <div class="field"><label>Selling Price</label><input type="number" step="${moneyStep()}" id="vf-price" value="${v.selling_price ?? ''}" /></div>
     </div>
     <div class="field" style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg-subtle);">
       <label style="margin-bottom:8px;display:block;">Attributes</label>
@@ -1419,7 +1420,7 @@ async function renderPriceGroupsTab(body) {
         <div class="field-row" style="align-items:end;">
           <div class="field" style="flex:2;"><label>Product</label><select id="pgo-product">${STATE.products.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('')}</select></div>
           <div class="field"><label>Price Group</label><select id="pgo-group">${list.filter((g) => g.is_active !== false).map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('')}</select></div>
-          <div class="field"><label>Price</label><input type="number" step="0.01" min="0" id="pgo-price" placeholder="0.00" /></div>
+          <div class="field"><label>Price</label><input type="number" step="${moneyStep()}" min="0" id="pgo-price" placeholder="0.00" /></div>
           <button class="btn btn-primary" id="pgo-add-btn">Set Price</button>
         </div>
         <div class="table-wrap" style="margin-top:12px;max-height:340px;overflow-y:auto;"><table>
@@ -1439,7 +1440,7 @@ async function renderPriceGroupsTab(body) {
       <div class="modal-title-row"><h3>${editing ? 'Edit' : 'Add'} Price Group</h3></div>
       <div class="field"><label>Name *</label><input id="pg-name" value="${escapeHtml(g?.name || '')}" placeholder="e.g. Wholesale" /></div>
       <div class="field-row">
-        <div class="field"><label>Adjustment % (−10 = 10% off list)</label><input id="pg-adj" type="number" step="0.01" value="${g?.adjustment_pct ?? 0}" /></div>
+        <div class="field"><label>Adjustment % (−10 = 10% off list)</label><input id="pg-adj" type="number" step="${moneyStep()}" value="${g?.adjustment_pct ?? 0}" /></div>
         <div class="field"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="pg-default" ${g?.is_default ? 'checked' : ''} style="width:auto;" /> Default group</label></div>
       </div>
       <div class="flex gap" style="margin-top:14px;">
@@ -1523,7 +1524,7 @@ async function renderBulkPriceTab(body) {
           <select id="bp-target"><option value="selling">Selling price</option><option value="wholesale">Wholesale price</option><option value="both">Both</option></select></div>
         <div class="field"><label>Change type</label>
           <select id="bp-mode"><option value="percent">Percentage %</option><option value="fixed">Fixed amount</option></select></div>
-        <div class="field"><label>Value (+ increase / − decrease)</label><input id="bp-value" type="number" step="0.01" placeholder="e.g. 10 or -5" /></div>
+        <div class="field"><label>Value (+ increase / − decrease)</label><input id="bp-value" type="number" step="${moneyStep()}" placeholder="e.g. 10 or -5" /></div>
         <button class="btn btn-secondary" id="bp-preview-btn">Preview</button>
         <button class="btn btn-primary" id="bp-apply-btn" disabled>Apply Changes</button>
       </div>

@@ -16,6 +16,7 @@ import { makePaginationState, paginationHtml, wirePagination,
   sanitizeCsvValue,
   refreshProducts,
   stockFor,
+  moneyStep,
 } from "./uganda-pos-core.js";
 
 let activeTab = "list";
@@ -360,10 +361,10 @@ async function openNewPOModal() {
               </select>
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" data-po-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
+              <input type="number" step="${moneyStep()}" min="0" data-po-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" data-po-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
+              <input type="number" step="${moneyStep()}" min="0" data-po-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
             </div>
             <div style="font-size:12px;min-width:90px;text-align:right;">${fmtMoney((it.qty || 0) * (it.cost || 0))}</div>
             <button class="btn btn-sm btn-danger" data-po-remove="${idx}">&times;</button>
@@ -667,10 +668,10 @@ async function openNewRequestModal() {
               </select>
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" data-req-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
+              <input type="number" step="${moneyStep()}" min="0" data-req-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" data-req-cost="${idx}" placeholder="Est. cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
+              <input type="number" step="${moneyStep()}" min="0" data-req-cost="${idx}" placeholder="Est. cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
             </div>
             <div style="font-size:12px;min-width:90px;text-align:right;">${fmtMoney((it.qty || 0) * (it.cost || 0))}</div>
             <button class="btn btn-sm btn-danger" data-req-remove="${idx}">&times;</button>
@@ -803,10 +804,10 @@ async function convertRequestToPO(reqId, reqList) {
               </select>
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" data-conv-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
+              <input type="number" step="${moneyStep()}" min="0" data-conv-qty="${idx}" placeholder="Qty" value="${it.qty || ""}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" data-conv-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
+              <input type="number" step="${moneyStep()}" min="0" data-conv-cost="${idx}" placeholder="Unit cost" value="${it.cost || ""}" style="width:100px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
             </div>
             <div style="font-size:12px;min-width:90px;text-align:right;">${fmtMoney(it.qty * it.cost)}</div>
             <button class="btn btn-sm btn-danger" data-conv-remove="${idx}">&times;</button>
@@ -1154,7 +1155,7 @@ async function openReturnItemModal(po) {
             </div>
             <div class="field" style="flex:1;">
               <label style="font-size:12px;">Return Qty</label>
-              <input type="number" step="0.01" min="0" max="${it.maxQty}" data-ret-qty="${idx}" value="${it.returnQty}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
+              <input type="number" step="${moneyStep()}" min="0" max="${it.maxQty}" data-ret-qty="${idx}" value="${it.returnQty}" style="width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)" />
             </div>
             <div style="font-size:12px;min-width:90px;text-align:right;padding-top:18px;">${fmtMoney(it.returnQty * it.unitCost)}</div>
           </div>

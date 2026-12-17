@@ -18,6 +18,7 @@ import { makePaginationState, paginationHtml, wirePagination,
   sanitizeCsvValue,
   openModal,
   closeModal,
+  moneyStep,
 } from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
@@ -624,10 +625,10 @@ function openJournalEntryForm(existing, onSaved) {
               </select>
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" value="${l.debit || ""}" placeholder="Debit" data-je-debit="${i}" ${isEdit ? "disabled" : ""} />
+              <input type="number" step="${moneyStep()}" min="0" value="${l.debit || ""}" placeholder="Debit" data-je-debit="${i}" ${isEdit ? "disabled" : ""} />
             </div>
             <div class="field" style="flex:1;">
-              <input type="number" step="0.01" min="0" value="${l.credit || ""}" placeholder="Credit" data-je-credit="${i}" ${isEdit ? "disabled" : ""} />
+              <input type="number" step="${moneyStep()}" min="0" value="${l.credit || ""}" placeholder="Credit" data-je-credit="${i}" ${isEdit ? "disabled" : ""} />
             </div>
             <div class="field" style="flex:1.5;">
               <input value="${escapeHtml(l.description)}" placeholder="Line description" data-je-desc="${i}" ${isEdit ? "disabled" : ""} />
@@ -891,7 +892,7 @@ async function renderExpensesTab(body) {
       </div>
       <div class="field"><label>Description</label><input id="ex-desc" placeholder="e.g. Shop rent — July" /></div>
       <div class="field-row">
-        <div class="field"><label>Amount</label><input type="number" step="0.01" min="0" id="ex-amount" placeholder="0.00" /></div>
+        <div class="field"><label>Amount</label><input type="number" step="${moneyStep()}" min="0" id="ex-amount" placeholder="0.00" /></div>
         <div class="field"><label>Currency</label>
           <select id="ex-currency">${STATE.currencies.map((c) => `<option value="${c.code}" ${c.is_base ? "selected" : ""}>${c.code}</option>`).join("")}</select>
         </div>
@@ -1458,7 +1459,7 @@ async function renderTransfersTab(body) {
           <div class="field"><label>New Payment Account Name</label><input id="pa-name" placeholder="e.g. Stanbic Bank, Airtel Money" /></div>
           <div class="field-row">
             <div class="field"><label>Type</label><select id="pa-type"><option value="bank">Bank</option><option value="mobile_money">Mobile Money</option><option value="cash">Cash</option><option value="other">Other</option></select></div>
-            <div class="field"><label>Opening Balance</label><input id="pa-balance" type="number" step="0.01" value="0" /></div>
+            <div class="field"><label>Opening Balance</label><input id="pa-balance" type="number" step="${moneyStep()}" value="0" /></div>
           </div>
           <button class="btn btn-secondary btn-block" id="pa-add-btn">+ Add Payment Account</button>
         </div>` : ""}
@@ -1479,8 +1480,8 @@ async function renderTransfersTab(body) {
           </select>
         </div>
         <div class="field-row">
-          <div class="field"><label>Amount *</label><input id="ft-amount" type="number" min="0" step="0.01" /></div>
-          <div class="field"><label>Fee</label><input id="ft-fee" type="number" min="0" step="0.01" value="0" /></div>
+          <div class="field"><label>Amount *</label><input id="ft-amount" type="number" min="0" step="${moneyStep()}" /></div>
+          <div class="field"><label>Fee</label><input id="ft-fee" type="number" min="0" step="${moneyStep()}" value="0" /></div>
         </div>
         <div class="field"><label>Reference</label><input id="ft-ref" placeholder="Optional reference number" /></div>
         <div class="field"><label>Notes</label><textarea id="ft-notes" rows="2"></textarea></div>
@@ -1654,7 +1655,7 @@ async function renderDepositsTab(body) {
           </select>
         </div>
         <div class="field-row">
-          <div class="field"><label>Amount *</label><input id="dep-amount" type="number" min="0" step="0.01" /></div>
+          <div class="field"><label>Amount *</label><input id="dep-amount" type="number" min="0" step="${moneyStep()}" /></div>
           <div class="field">
             <label>Method</label>
             <select id="dep-method">

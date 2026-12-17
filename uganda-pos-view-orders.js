@@ -3,7 +3,8 @@
 // Completing an order deducts stock; editing or deleting it adjusts
 // inventory back (all handled atomically by the v33 RPCs).
 // =====================================================================
-import { makePaginationState, paginationHtml, wirePagination, supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, fmtMoney, fmtDate } from "./uganda-pos-core.js";
+import { makePaginationState, paginationHtml, wirePagination, supabase, STATE, $, qsa, escapeHtml, toast, openModal, closeModal, fmtMoney, fmtDate, moneyStep,
+} from "./uganda-pos-core.js";
 import { logAuditAction } from "./uganda-pos-view-audit.js";
 
 let orderFilter = "all";
@@ -124,7 +125,7 @@ async function openOrderModal(order = null) {
         </select>
       </div>
       <div class="field" style="width:76px;margin:0;"><label>Qty</label><input class="oi-qty" type="number" min="1" step="1" value="${it.quantity ?? 1}" /></div>
-      <div class="field" style="width:104px;margin:0;"><label>Price</label><input class="oi-price" type="number" min="0" step="0.01" value="${it.unit_price ?? ""}" /></div>
+      <div class="field" style="width:104px;margin:0;"><label>Price</label><input class="oi-price" type="number" min="0" step="${moneyStep()}" value="${it.unit_price ?? ""}" /></div>
       <button type="button" class="btn btn-ghost btn-sm oi-remove" style="color:var(--danger);margin-bottom:2px;" title="Remove line">✕</button>
     </div>`;
 
