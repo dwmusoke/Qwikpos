@@ -3,7 +3,7 @@
 // carts, drafting sales) when the connection drops — sales sync to Supabase
 // automatically once back online (see app.js -> flushOfflineQueue).
 
-const CACHE_NAME = "uganda-pos-v53";
+const CACHE_NAME = "uganda-pos-v54";
 // Core shell only. Route views are lazy-loaded (dynamic import per route
 // in app.js) and cached at runtime by the fetch handler below on first
 // visit — precaching all 30+ views made first installs download/parse

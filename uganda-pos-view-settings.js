@@ -16,6 +16,35 @@ export async function renderSettings(root) {
     const { data: fallbackUsers } = await supabase.from('app_users').select('*').eq('business_id', STATE.business.id);
     users = fallbackUsers || [];
   }
+  // Team presence (who is online): derived from active sessions'
+  // last_seen_at (heartbeat every 2 min). A browser closed without logout
+  // leaves is_active=true, so recency decides: Online <= 5 min, Idle
+  // beyond that, Offline with no active session.
+  let activeSessions = [];
+  try {
+    const { data: sessData } = await supabase.rpc('get_active_sessions');
+    activeSessions = sessData || [];
+  } catch { /* sessions migration may not be applied */ }
+  const lastSeenByUser = {};
+  for (const s of activeSessions) {
+    if (!s.app_user_id || !s.last_seen_at) continue;
+    if (!lastSeenByUser[s.app_user_id] || new Date(s.last_seen_at) > new Date(lastSeenByUser[s.app_user_id])) {
+      lastSeenByUser[s.app_user_id] = s.last_seen_at;
+    }
+  }
+  const ONLINE_MS = 5 * 60 * 1000;
+  const isOnline = (userId) => {
+    const seen = lastSeenByUser[userId];
+    return !!seen && Date.now() - new Date(seen).getTime() <= ONLINE_MS;
+  };
+  const onlineCount = (users || []).filter((u) => isOnline(u.id)).length;
+  const presenceBadge = (userId) => {
+    const seen = lastSeenByUser[userId];
+    if (!seen) return '<span class="badge badge-gray" title="No active session">⚪ Offline</span>';
+    if (isOnline(userId)) return '<span class="badge badge-green">🟢 Online</span>';
+    return `<span class="badge badge-yellow" title="Last seen ${escapeHtml(new Date(seen).toLocaleString("en-UG"))}">🟡 Idle</span>`;
+  };
+
   const { data: rates } = await supabase.from('exchange_rates').select('*').order('effective_at', { ascending: false });
   const latestRates = {};
   (rates || []).forEach((r) => { if (!(r.currency_code in latestRates)) latestRates[r.currency_code] = r; });
@@ -211,12 +240,12 @@ export async function renderSettings(root) {
 
     <div class="card">
       <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">
-        <span>👥 Team Members (${(users || []).length})</span>
+        <span>👥 Team Members (${(users || []).length}) · <span style="color:var(--success);">🟢 ${onlineCount} online</span></span>
         <button class="btn btn-primary btn-sm" id="tm-add-user">+ Add User</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>User</th><th>Phone</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr><th>User</th><th>Phone</th><th>Role</th><th>Presence</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
             ${(users || []).map((u) => `
               <tr>
@@ -232,6 +261,7 @@ export async function renderSettings(root) {
                     ${['admin', 'manager', 'cashier', 'inventory_clerk', 'accountant'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r.replace('_', ' ')}</option>`).join('')}
                   </select>
                 </td>
+                <td>${presenceBadge(u.id)}</td>
                 <td>${u.is_active ? '<span class="badge badge-green">active</span>' : '<span class="badge badge-gray">inactive</span>'}</td>
                 <td>
                   <div style="display:flex;gap:4px;">
